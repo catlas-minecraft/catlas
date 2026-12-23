@@ -1,10 +1,10 @@
 package ngo.tsutori.catlas
 
-import org.bukkit.ChunkSnapshot
-import org.bukkit.block.data.BlockData
 import java.io.ByteArrayOutputStream
 import java.lang.foreign.*
 import java.lang.foreign.ValueLayout.*
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -34,27 +34,9 @@ internal class Wire : ByteArrayOutputStream() {
     }
 }
 
-internal fun snapshotBytes(snapshot: ChunkSnapshot, minY: Int, maxY: Int): ByteArray {
-    val sections = Wire()
-    var count = 0
-    for (sy in (minY shr 4) until (maxY shr 4)) {
-        if (snapshot.isSectionEmpty(sy - (minY shr 4))) continue
-        count++
-        sections.word(sy)
-        val palette = linkedMapOf<BlockData, Int>()
-        val indices = Wire()
-        for (dy in 0..15) for (z in 0..15) for (x in 0..15) {
-            val state = snapshot.getBlockData(x, sy * 16 + dy, z)
-            indices.word(palette.getOrPut(state) { palette.size })
-        }
-        sections.word(palette.size)
-        palette.keys.forEach { sections.blob(it.asString.toByteArray()) }
-        if (palette.size > 1) indices.writeTo(sections)
-    }
-    return Wire().apply { word(count); sections.writeTo(this) }.toByteArray()
-}
+internal data class Patch(val index: Int, val north: ByteArray)
+internal data class HeaderDiff(val header: ByteArray, val changed: List<Int>)
 
-internal data class Patch(val index: Int, val north: ByteArray, val snapshot: ByteArray)
 internal class Frame(bytes: ByteArray, count: Int) {
     private val edges = bytes.copyOfRange(0, count * 32)
     val png = bytes.copyOfRange(count * 32, bytes.size)
@@ -78,7 +60,7 @@ internal class Native(dir: Path) : AutoCloseable {
         }.use { Files.copy(it, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
         SymbolLookup.libraryLookup(path, arena).also {
             val version = linker.downcallHandle(it.findOrThrow("catlas_abi_version"), FunctionDescriptor.of(JAVA_INT))
-            check(version.invokeExact() as Int == 1) { "Incompatible Catlas ABI" }
+            check(version.invokeExact() as Int == 2) { "Incompatible Catlas ABI" }
         }
     } catch (e: Throwable) {
         arena.close()
@@ -87,10 +69,10 @@ internal class Native(dir: Path) : AutoCloseable {
     private val render = linker.downcallHandle(lib.findOrThrow("catlas_render"),
         FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT))
 
-    private fun call(op: Int, wire: Wire): ByteArray = Arena.ofConfined().use { buffers ->
+    private fun call(op: Int, wire: Wire, capacity: Long = 2L * 1024 * 1024): ByteArray = Arena.ofConfined().use { buffers ->
         val input = buffers.allocate(wire.size().toLong())
         input.copyFrom(MemorySegment.ofArray(wire.toByteArray()))
-        val output = buffers.allocate(2L * 1024 * 1024)
+        val output = buffers.allocate(capacity)
         val n = render.invokeExact(op, input, wire.size(), output, output.byteSize().toInt()) as Int
         check(n in 0..output.byteSize().toInt()) { "Catlas native operation $op failed ($n)" }
         output.asSlice(0, n.toLong()).toArray(JAVA_BYTE)
@@ -104,14 +86,23 @@ internal class Native(dir: Path) : AutoCloseable {
         }), 1024)
     }
 
-    fun patch(png: ByteArray, chunks: List<Patch>) = Frame(call(2, Wire().apply {
+    fun scan(path: Path, previous: ByteArray?): HeaderDiff {
+        val bytes = call(4, Wire().apply {
+            blob(path.toAbsolutePath().toString().toByteArray())
+            blob(previous ?: byteArrayOf())
+        }, 8192L + 1024 * 2)
+        val indices = ByteBuffer.wrap(bytes, 8192, bytes.size - 8192).order(ByteOrder.LITTLE_ENDIAN)
+        return HeaderDiff(bytes.copyOf(8192), List(indices.remaining() / 2) { indices.short.toInt() })
+    }
+
+    fun patch(path: Path, png: ByteArray, chunks: List<Patch>) = Frame(call(2, Wire().apply {
+        blob(path.toAbsolutePath().toString().toByteArray())
         blob(png)
         word(chunks.size)
         for (chunk in chunks) {
             require(chunk.north.size == 32)
             word(chunk.index)
             writeBytes(chunk.north)
-            writeBytes(chunk.snapshot)
         }
     }), chunks.size)
 

@@ -95,28 +95,7 @@ pub fn render_region<S: Read + Write + Seek>(
 
     for x in 0..REGION_SIZE {
         for z in 0..REGION_SIZE {
-            let Some(chunk) = region
-                .read_chunk(x, z)
-                .map_err(CatlasRenderError::ReadChunkError)?
-            else {
-                north_y_coords[x] = [Chunk::Y_BOTTOM; Section::SIZE as usize];
-                record(x, z, &north_y_coords[x]);
-                continue;
-            };
-
-            let chunk = fastnbt::from_bytes::<Chunk>(&chunk)
-                .map_err(|source| CatlasRenderError::ChunkDerError { x, z, source })?;
-
-            if chunk.data_version < 2529 {
-                println!("Skipping chunk");
-                north_y_coords[x] = [Chunk::Y_BOTTOM; Section::SIZE as usize];
-                record(x, z, &north_y_coords[x]);
-                continue;
-            }
-
-            let mut chunk: ChunkReader = chunk.into();
-            let chunk_map = chunk.render(&mut north_y_coords[x]);
-
+            let chunk_map = render_region_chunk(region, x, z, &mut north_y_coords[x])?;
             record(x, z, &north_y_coords[x]);
             let start =
                 x * Section::SIZE as usize + z * (Section::SIZE as usize).pow(2) * REGION_SIZE;
@@ -133,4 +112,25 @@ pub fn render_region<S: Read + Write + Seek>(
     }
 
     Ok(map)
+}
+
+/// Draw one saved chunk with the same missing/legacy handling as a full region.
+pub fn render_region_chunk<S: Read + Write + Seek>(
+    region: &mut Region<S>,
+    x: usize,
+    z: usize,
+    north: &mut [i32; 16],
+) -> Result<[MapColor; 256]> {
+    if let Some(bytes) = region
+        .read_chunk(x, z)
+        .map_err(CatlasRenderError::ReadChunkError)?
+    {
+        let chunk = fastnbt::from_bytes::<Chunk>(&bytes)
+            .map_err(|source| CatlasRenderError::ChunkDerError { x, z, source })?;
+        if chunk.data_version >= 2529 {
+            return Ok(ChunkReader::from(chunk).render(north));
+        }
+    }
+    north.fill(Chunk::Y_BOTTOM);
+    Ok([const { MapColor::none() }; 256])
 }

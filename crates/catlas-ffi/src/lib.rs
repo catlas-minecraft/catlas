@@ -1,14 +1,15 @@
-//! Catlas wire format v1. All integers are little endian. Blobs carry a u32
+//! Catlas wire format v2. Except for the raw Anvil header, integers are little endian. Blobs carry a u32
 //! byte count. Empty PNG means a fully transparent tile. See Native.kt.
 use catlas_core::slippy::{SIZE, add_child};
-use catlas_models::{
-    BlockStates, Chunk, FullBlockStates, PalettedBlock, Section, SingleBlockStates,
-};
-use catlas_reader::{ChunkReader, block_states_reader::FullBlockStatesReader};
-use catlas_renderer::{Render, render_region};
+use catlas_renderer::{render_region, render_region_chunk};
 use fastanvil::Region;
 use image::{ImageFormat, Rgba, RgbaImage};
-use std::{error::Error, fs::File, io::Cursor, slice, str};
+use std::{
+    error::Error,
+    fs::File,
+    io::{Cursor, Read},
+    slice, str,
+};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 struct Input<'a>(&'a [u8]);
@@ -43,70 +44,37 @@ impl<'a> Input<'a> {
         }
         Ok(image::load_from_memory_with_format(png, ImageFormat::Png)?.into_rgba8())
     }
+}
 
-    // Snapshot sections use Paper block state strings and unpacked palette indices (YZX).
-    fn snapshot(&mut self) -> Result<ChunkReader> {
-        let mut sections = Vec::new();
-        let count = self.word()?;
-        if count > 256 {
-            return Err("too many sections".into());
-        }
-        for _ in 0..count {
-            let y = i8::try_from(self.word()? as i16)?;
-            let len = self.word()? as usize;
-            if !(1..=4096).contains(&len) {
-                return Err("invalid palette".into());
-            }
-            let mut palette = Vec::with_capacity(len);
-            for _ in 0..len {
-                let state = str::from_utf8(self.blob()?)?;
-                let (name, properties) = if let Some((name, props)) = state.split_once('[') {
-                    let mut map = catlas_models::Properties::default();
-                    for kv in props.strip_suffix(']').ok_or("bad state")?.split(',') {
-                        let (k, v) = kv.split_once('=').ok_or("bad property")?;
-                        map.insert(k.into(), v.into());
-                    }
-                    (name, Some(map))
-                } else {
-                    (state, None)
-                };
-                palette.push(PalettedBlock {
-                    name: name.into(),
-                    properties,
-                });
-            }
-            let states = if len == 1 {
-                BlockStates::SingleBlockStates(SingleBlockStates {
-                    palette: [palette.remove(0)],
-                })
-            } else {
-                let bits = FullBlockStatesReader::to_data_bits(len) as usize;
-                let stride = 64 / bits;
-                let mut data = vec![0i64; 4096usize.div_ceil(stride)];
-                for i in 0..4096 {
-                    let id = self.word()? as usize;
-                    if id >= len {
-                        return Err("invalid palette index".into());
-                    }
-                    data[i / stride] |= (id as i64) << (bits * (i % stride));
-                }
-                BlockStates::FullBlockStates(FullBlockStates {
-                    palette,
-                    data: fastnbt::LongArray::new(data),
-                })
-            };
-            sections.push(Section {
-                y,
-                block_states: Some(states),
-            });
-        }
-        Ok(ChunkReader::new(Chunk {
-            sections,
-            x_pos: 0,
-            z_pos: 0,
-            data_version: 0,
-        }))
+// Anvil stores 1024 big-endian sector locations followed by 1024 timestamps.
+// Keep the original 8 KiB in SQLite so each scan needs one row per region.
+const HEADER: usize = 8192;
+fn scan_header(mut input: Input<'_>) -> Result<Vec<u8>> {
+    let mut file = File::open(str::from_utf8(input.blob()?)?)?;
+    let old = input.blob()?;
+    if !input.0.is_empty() || !(old.is_empty() || old.len() == HEADER) {
+        return Err("invalid previous MCA header".into());
     }
+    let size = file.metadata()?.len();
+    let mut out = vec![0; HEADER];
+    file.read_exact(&mut out)?;
+    for i in 0..1024u16 {
+        let start = 4 * usize::from(i);
+        let loc = start..start + 4;
+        let time = start + 4096..start + 4100;
+        let entry = u32::from_be_bytes(out[loc.clone()].try_into()?);
+        let offset = u64::from(entry >> 8);
+        let count = u64::from(entry & 255);
+        if entry != 0 && (offset < 2 || count == 0 || (offset + count) * 4096 > size) {
+            return Err(format!("invalid MCA location at slot {i}").into());
+        }
+        if !old.is_empty()
+            && (old[loc.clone()] != out[loc] || (entry != 0 && old[time.clone()] != out[time]))
+        {
+            out.extend(i.to_le_bytes());
+        }
+    }
+    Ok(out)
 }
 
 fn edge_bytes(edge: &[i32; 16]) -> impl Iterator<Item = u8> + '_ {
@@ -115,6 +83,9 @@ fn edge_bytes(edge: &[i32; 16]) -> impl Iterator<Item = u8> + '_ {
 
 fn execute(op: i32, bytes: &[u8]) -> Result<Vec<u8>> {
     let mut input = Input(bytes);
+    if op == 4 {
+        return scan_header(input);
+    }
     let mut result = Vec::new();
     let mut tile = RgbaImage::new(SIZE, SIZE);
     match op {
@@ -137,6 +108,8 @@ fn execute(op: i32, bytes: &[u8]) -> Result<Vec<u8>> {
             }
         }
         2 => {
+            let path = str::from_utf8(input.blob()?)?;
+            let mut region = Region::from_stream(File::open(path)?)?;
             tile = input.tile()?;
             let count = input.word()?;
             if !(1..=1024).contains(&count) {
@@ -159,7 +132,7 @@ fn execute(op: i32, bytes: &[u8]) -> Result<Vec<u8>> {
                         north = edge;
                     }
                 }
-                let pixels = input.snapshot()?.render(&mut north);
+                let pixels = render_region_chunk(&mut region, x, z, &mut north)?;
                 edges[x] = Some((z + 1, north));
                 result.extend(edge_bytes(&north));
                 for (i, pixel) in pixels.iter().enumerate() {
@@ -191,7 +164,7 @@ fn execute(op: i32, bytes: &[u8]) -> Result<Vec<u8>> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn catlas_abi_version() -> i32 {
-    1
+    2
 }
 
 /// Returns bytes written, or a negative status. Neither buffer is retained.

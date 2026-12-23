@@ -1,26 +1,17 @@
 package ngo.tsutori.catlas
 
-import org.bukkit.World
-import org.bukkit.block.Block
 import org.bukkit.command.Command
 import org.bukkit.command.CommandSender
-import org.bukkit.event.*
-import org.bukkit.event.block.*
-import org.bukkit.event.entity.EntityChangeBlockEvent
-import org.bukkit.event.entity.EntityExplodeEvent
-import org.bukkit.event.world.ChunkLoadEvent
-import org.bukkit.event.world.StructureGrowEvent
 import org.bukkit.plugin.java.JavaPlugin
 import java.util.concurrent.*
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.logging.Level
 
-class CatlasPlugin : JavaPlugin(), Listener {
+class CatlasPlugin : JavaPlugin() {
     private var engine: Engine? = null
 
     override fun onEnable() {
         saveDefaultConfig()
-        server.pluginManager.registerEvents(this, this)
         start()
     }
 
@@ -77,56 +68,29 @@ class CatlasPlugin : JavaPlugin(), Listener {
         sender.sendMessage(response)
         return true
     }
-
-    private fun changed(b: Block) = mark(b.world, b.x shr 4, b.z shr 4)
-    private fun mark(w: World, x: Int, z: Int) {
-        engine?.mark(w.name, ChunkPos(x, z))
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun place(e: BlockPlaceEvent) {
-        changed(e.block)
-        if (e is BlockMultiPlaceEvent) e.replacedBlockStates.forEach { changed(it.block) }
-    }
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun remove(e: BlockBreakEvent) = changed(e.block)
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun explode(e: EntityExplodeEvent) = e.blockList().forEach(::changed)
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun blast(e: BlockExplodeEvent) = e.blockList().forEach(::changed)
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun entity(e: EntityChangeBlockEvent) = changed(e.block)
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun flow(e: BlockFromToEvent) = changed(e.toBlock)
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun grow(e: BlockGrowEvent) = changed(e.block)
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun tree(e: StructureGrowEvent) = e.blocks.forEach { changed(it.block) }
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun fade(e: BlockFadeEvent) = changed(e.block)
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun extend(e: BlockPistonExtendEvent) = e.blocks.forEach { changed(it); changed(it.getRelative(e.direction)) }
-    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
-    fun retract(e: BlockPistonRetractEvent) = e.blocks.forEach { changed(it); changed(it.getRelative(e.direction)) }
-    @EventHandler(priority = EventPriority.MONITOR)
-    fun generated(e: ChunkLoadEvent) {
-        if (e.isNewChunk) mark(e.world, e.chunk.x, e.chunk.z)
-    }
 }
 
 private class Engine(private val plugin: CatlasPlugin, val worlds: Map<String, Target>) : AutoCloseable {
     private val config = plugin.config
     private val root = plugin.dataFolder.toPath()
     private val minZoom = config.getInt("render.min-zoom", 8).also { require(it in 0..17) }
-    private val interval = config.getLong("render.incremental.interval-seconds", 30).also { require(it > 0) }
-    private val automatic = config.getBoolean("render.incremental.enabled")
+    private val incremental = config.getConfigurationSection("render.incremental")
+    private val interval = (incremental?.getLong("interval-seconds", 300) ?: 300L).also {
+        require(it > 0) { "interval-seconds must be positive" }
+    }
+    private val automatic = incremental?.getBoolean("enabled", true) ?: true
+    private val scanOnStartup = incremental?.getBoolean("scan-on-startup", true) ?: true
+    private val options = ScanOptions(
+        settleSeconds = incremental?.getLong("settle-seconds", 2) ?: 2L,
+        maxRegions = incremental?.getInt("max-regions-per-run", 32) ?: 32,
+        fullThreshold = incremental?.getInt("full-render-threshold", 256) ?: 256,
+        verifyHeaders = incremental?.getBoolean("verify-headers", false) ?: false,
+        redrawOnIdenticalHeader = incremental?.getBoolean("redraw-on-identical-header", false) ?: false,
+    )
     private val concurrency = config.getInt("storage.upload-concurrency", 4).also { require(it in 1..32) }
-    private val workers = Executors.newFixedThreadPool(config.getInt("render.workers", 2).also { require(it in 1..32) })
     private val uploads = Executors.newFixedThreadPool(concurrency)
     private val coordinator = Executors.newSingleThreadScheduledExecutor()
-    private val pending = worlds.mapValues { ConcurrentHashMap.newKeySet<ChunkPos>() }
     private val running = AtomicBoolean()
-    private val waiting = ConcurrentHashMap.newKeySet<CompletableFuture<ByteArray?>>()
     @Volatile private var stopping = false
     @Volatile private var cancelled = false
     @Volatile var status = "Starting"
@@ -148,54 +112,20 @@ private class Engine(private val plugin: CatlasPlugin, val worlds: Map<String, T
         throw e
     }
 
-    fun start() {
-        val full = config.getBoolean("render.full-render-on-startup")
-        submit(null, full, uploadsOnly = !automatic && !full)
-        coordinator.scheduleWithFixedDelay({
-            if (!stopping) runCatching { flush() }.onFailure { plugin.logger.log(Level.SEVERE, "Dirty queue failed", it) }
-        }, 1, 1, TimeUnit.SECONDS)
-        coordinator.scheduleWithFixedDelay({
-            if (!stopping) submit(null, false, uploadsOnly = !automatic)
-        }, interval, interval, TimeUnit.SECONDS)
-    }
-
-    fun mark(world: String, pos: ChunkPos) { pending[world]?.add(pos) }
-
-    private fun flush() {
-        for ((name, queue) in pending) {
-            if (queue.isEmpty()) continue
-            val batch = queue.toList().filter { queue.remove(it) }
-            try {
-                state.transaction { batch.forEach { state.mark(worlds.getValue(name).id, it) } }
-            } catch (e: Exception) {
-                queue.addAll(batch)
-                throw e
-            }
+    private val renderers = worlds.mapValues { (key, target) ->
+        Renderer(target, state, native, Cache(root.resolve("cache/${target.id}"), storage, target.prefix),
+            minZoom, options, plugin.logger) { step ->
+            if (cancelled || stopping) throw CancellationException()
+            status = "$key: $step"
         }
     }
 
-    // Only Paper's primary thread touches the world. Never wait for a chunk on that thread.
-    private fun snapshot(name: String, p: ChunkPos): CompletableFuture<ByteArray?> {
-        val result = CompletableFuture<ByteArray?>()
-        waiting.add(result)
-        result.orTimeout(60, TimeUnit.SECONDS).whenComplete { _, _ -> waiting.remove(result) }
-        if (stopping || cancelled) result.cancel(false)
-        else plugin.server.scheduler.runTask(plugin, Runnable {
-            if (result.isDone) return@Runnable
-            try {
-                val w = checkNotNull(plugin.server.getWorld(name))
-                check(w.uid.toString() == worlds.getValue(name).id)
-                val min = w.minHeight
-                val max = w.maxHeight
-                w.getChunkAtAsync(p.x, p.z, false).thenApply { chunk ->
-                    chunk?.getChunkSnapshot(true, false, false, false)
-                }.thenApplyAsync({ snap -> snap?.let { snapshotBytes(it, min, max) } }, workers)
-                    .whenComplete { bytes, e ->
-                        if (e != null) result.completeExceptionally(e) else result.complete(bytes)
-                    }
-            } catch (e: Exception) { result.completeExceptionally(e) }
-        })
-        return result
+    fun start() {
+        val full = config.getBoolean("render.full-render-on-startup")
+        submit(null, full, uploadsOnly = !full && !(automatic && scanOnStartup))
+        coordinator.scheduleWithFixedDelay({
+            if (!stopping) submit(null, false, uploadsOnly = !automatic)
+        }, interval, interval, TimeUnit.SECONDS)
     }
 
     fun submit(name: String?, full: Boolean, uploadsOnly: Boolean = false): Boolean {
@@ -203,21 +133,11 @@ private class Engine(private val plugin: CatlasPlugin, val worlds: Map<String, T
         cancelled = false
         coordinator.execute {
             try {
-                flush()
                 var error: String? = null
-                for ((key, target) in worlds) {
+                for ((key, renderer) in renderers) {
                     if (name != null && name != key) continue
-                    val renderer = Renderer(target, state, native, Cache(root.resolve("cache/${target.id}"), storage, target.prefix),
-                        minZoom, { snapshot(key, it) }, plugin.logger,
-                        checkpoint = { step ->
-                            if (cancelled || stopping) throw CancellationException()
-                            status = "$key: $step"
-                        },
-                        flushChanges = ::flush
-                    )
                     try {
-                        if (full) renderer.scheduleFull()
-                        val deferred = if (uploadsOnly) 0 else renderer.render()
+                        val deferred = if (uploadsOnly) 0 else renderer.render(full, automatic = name == null && !full)
                         renderer.publish(uploads, concurrency)
                         if (deferred > 0) {
                             // Renderer already logged each failed tile. Keep the retry status
@@ -250,20 +170,16 @@ private class Engine(private val plugin: CatlasPlugin, val worlds: Map<String, T
 
     fun cancel() {
         cancelled = true
-        waiting.forEach { it.cancel(false) }
     }
 
     override fun close() {
         stopping = true
         cancel()
         coordinator.execute {
-            try { flush() } finally {
-                workers.shutdownNow()
-                uploads.shutdown()
-                storage.close()
-                native.close()
-                state.close()
-            }
+            uploads.shutdown()
+            storage.close()
+            native.close()
+            state.close()
         }
         coordinator.shutdown()
         if (!coordinator.awaitTermination(5, TimeUnit.SECONDS)) plugin.logger.warning("Catlas is finishing background work")

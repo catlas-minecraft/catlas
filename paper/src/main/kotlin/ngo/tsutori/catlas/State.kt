@@ -4,6 +4,7 @@ import java.nio.file.Path
 import java.sql.Connection
 import java.sql.ResultSet
 
+internal data class FileStamp(val modifiedNs: Long, val size: Long)
 internal data class Version(val tile: Tile, val revision: Long, val uploaded: Long, val empty: Boolean)
 
 // Confined to the coordinator thread. All changes for a rendered frame commit together.
@@ -17,6 +18,10 @@ internal class State(path: Path) : AutoCloseable {
                 world_id TEXT, x INTEGER, z INTEGER, south_heights BLOB CHECK(length(south_heights)=32),
                 dirty INTEGER NOT NULL DEFAULT 0, rendered_at INTEGER, PRIMARY KEY(world_id,x,z))""")
             it.execute("""CREATE INDEX IF NOT EXISTS dirty_chunks ON chunks(world_id,z,x) WHERE dirty=1""")
+            it.execute("""CREATE TABLE IF NOT EXISTS mca_regions(
+                world_id TEXT, x INTEGER, z INTEGER, modified_ns INTEGER NOT NULL,
+                size INTEGER NOT NULL, header BLOB NOT NULL CHECK(length(header)=8192),
+                PRIMARY KEY(world_id,x,z))""")
             it.execute("""CREATE TABLE IF NOT EXISTS tiles(
                 world_id TEXT, zoom INTEGER, x INTEGER, y INTEGER, revision INTEGER NOT NULL,
                 uploaded_revision INTEGER NOT NULL DEFAULT 0, empty INTEGER NOT NULL, updated_at INTEGER,
@@ -52,6 +57,19 @@ internal class State(path: Path) : AutoCloseable {
         }
     }
 
+    // Query only lightweight file metadata for the common unchanged case.
+    fun stamps(world: String) = query(
+        "SELECT x,z,modified_ns,size FROM mca_regions WHERE world_id=?", world
+    ) { Tile(17, it.getInt(1), it.getInt(2)) to FileStamp(it.getLong(3), it.getLong(4)) }.toMap()
+
+    fun header(world: String, tile: Tile) = query(
+        "SELECT header FROM mca_regions WHERE world_id=? AND x=? AND z=?", world, tile.x, tile.y
+    ) { it.getBytes(1) }.firstOrNull()
+
+    fun saveHeader(world: String, tile: Tile, stamp: FileStamp, header: ByteArray) =
+        update("""INSERT OR REPLACE INTO mca_regions(world_id,x,z,modified_ns,size,header)
+            VALUES(?,?,?,?,?,?)""", world, tile.x, tile.y, stamp.modifiedNs, stamp.size, header)
+
     fun mark(world: String, p: ChunkPos) = update("""INSERT INTO chunks(world_id,x,z,dirty)
         VALUES(?,?,?,1) ON CONFLICT(world_id,x,z) DO UPDATE SET dirty=1""", world, p.x, p.z)
 
@@ -63,12 +81,11 @@ internal class State(path: Path) : AutoCloseable {
         "SELECT south_heights FROM chunks WHERE world_id=? AND x=? AND z=?", world, p.x, p.z
     ) { it.getBytes(1) }.firstOrNull()
 
-    fun saveEdges(world: String, edges: Map<ChunkPos, ByteArray>, full: Boolean) {
-        // A disk render must never acknowledge newer, unsaved Paper edits.
+    fun saveEdges(world: String, edges: Map<ChunkPos, ByteArray>) {
         db.prepareStatement("""INSERT INTO chunks(world_id,x,z,south_heights,rendered_at)
             VALUES(?,?,?,?,unixepoch()) ON CONFLICT(world_id,x,z) DO UPDATE SET
             south_heights=excluded.south_heights,rendered_at=excluded.rendered_at,
-            dirty=${if (full) "dirty" else "0"}""").use { stmt ->
+            dirty=0""").use { stmt ->
             for ((p, bytes) in edges) {
                 stmt.setString(1, world)
                 stmt.setInt(2, p.x)

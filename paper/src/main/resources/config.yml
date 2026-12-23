@@ -4,12 +4,23 @@ worlds:
     prefix: tiles/world
 
 render:
+  # Force all regions on every startup, regardless of incremental settings.
   full-render-on-startup: false
   incremental:
     enabled: true
-    interval-seconds: 30
+    scan-on-startup: true
+    interval-seconds: 300
+    # Skip freshly written files until the next automatic scan.
+    settle-seconds: 2
+    # Per world, automatic scans only. 0 means unlimited.
+    max-regions-per-run: 32
+    # Render the whole region once this many chunks have changed.
+    full-render-threshold: 256
+    # Read all headers even when file modification time and size match.
+    verify-headers: false
+    # Re-render if the file changed but its timestamps and locations did not.
+    redraw-on-identical-header: false
   min-zoom: 8
-  workers: 2
 
 storage:
   # Leave endpoint empty for AWS S3. Set the bucket before enabling Catlas.
