@@ -4,11 +4,41 @@ use rustc_hash::FxHasher;
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(from = "PaletteEntry")]
 pub struct PalettedBlock {
     #[serde(rename = "Name")]
     pub name: String,
     #[serde(rename = "Properties")]
     pub properties: Option<Properties>,
+}
+
+// Since 26.3, default states can be bare IDs. In a mixed NBT list they
+// are wrapped in {"": id} so all list elements have the same tag type.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PaletteEntry {
+    Id(String),
+    State {
+        #[serde(alias = "Name", alias = "")]
+        id: String,
+        #[serde(alias = "Properties")]
+        properties: Option<Properties>,
+    },
+}
+
+impl From<PaletteEntry> for PalettedBlock {
+    fn from(entry: PaletteEntry) -> Self {
+        match entry {
+            PaletteEntry::Id(name) => Self {
+                name,
+                properties: None,
+            },
+            PaletteEntry::State { id, properties } => Self {
+                name: id,
+                properties,
+            },
+        }
+    }
 }
 
 type Hasher = BuildHasherDefault<FxHasher>;

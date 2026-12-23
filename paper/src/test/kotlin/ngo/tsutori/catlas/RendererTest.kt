@@ -23,26 +23,58 @@ class RendererTest {
     private val zero = ByteArray(32)
     private val edge = Wire().apply { repeat(16) { word(15) } }.toByteArray()
 
-    // One uncompressed, uniform section at the origin in an Anvil file.
-    private fun fixture(): Path {
+    // One uncompressed section at the origin in an Anvil file.
+    private fun DataOutputStream.tag(id: Int, name: String) { writeByte(id); writeUTF(name) }
+
+    private fun fixture(version: Int = 4000, states: DataOutputStream.() -> Unit = {
+        tag(9, "palette"); writeByte(10); writeInt(1)
+        tag(8, "Name"); writeUTF("minecraft:stone"); writeByte(0)
+    }): Path {
         val buffer = ByteArrayOutputStream()
         DataOutputStream(buffer).use {
-            fun tag(id: Int, name: String) { it.writeByte(id); it.writeUTF(name) }
-            tag(10, "")
-            tag(3, "DataVersion"); it.writeInt(4000)
-            tag(3, "xPos"); it.writeInt(0)
-            tag(3, "zPos"); it.writeInt(0)
-            tag(9, "sections"); it.writeByte(10); it.writeInt(1)
-            tag(1, "Y"); it.writeByte(0)
-            tag(10, "block_states")
-            tag(9, "palette"); it.writeByte(10); it.writeInt(1)
-            tag(8, "Name"); it.writeUTF("minecraft:stone")
-            it.writeInt(0)
+            it.tag(10, "")
+            it.tag(3, "DataVersion"); it.writeInt(version)
+            it.tag(3, "xPos"); it.writeInt(0)
+            it.tag(3, "zPos"); it.writeInt(0)
+            it.tag(9, "sections"); it.writeByte(10); it.writeInt(1)
+            it.tag(1, "Y"); it.writeByte(0)
+            it.tag(10, "block_states")
+            it.states()
+            repeat(3) { _ -> it.writeByte(0) }
         }
         val mca = ByteBuffer.allocate(12288)
         mca.putInt(513).position(8192)
         mca.putInt(buffer.size() + 1).put(3).put(buffer.toByteArray())
         return Files.write(dir.resolve("r.0.0.mca"), mca.array())
+    }
+
+    @Test fun paper26PalettesMatchLiveSnapshots() = Native(dir).use { native ->
+        val compact = fixture(5023) {
+            tag(9, "palette"); writeByte(8); writeInt(1); writeUTF("minecraft:oak_log")
+        }
+        val full = native.region(compact, ByteArray(1024))
+        val vertical = Wire().apply {
+            word(1); word(0); word(1); blob("minecraft:oak_log[axis=y]".toByteArray())
+        }.toByteArray()
+        assertTrue(full.png.isNotEmpty())
+        assertContentEquals(native.patch(byteArrayOf(), listOf(Patch(0, zero, vertical))).png, full.png)
+
+        val mixed = fixture(5023) {
+            tag(9, "palette"); writeByte(10); writeInt(2)
+            tag(8, ""); writeUTF("minecraft:stone"); writeByte(0)
+            tag(8, "id"); writeUTF("minecraft:oak_log")
+            tag(10, "properties"); tag(8, "axis"); writeUTF("x"); writeShort(0)
+            tag(12, "data"); writeInt(256)
+            repeat(256) { writeLong(1) } // Each row starts with one horizontal log.
+        }
+        val live = Wire().apply {
+            word(1); word(0); word(2)
+            blob("minecraft:stone".toByteArray()); blob("minecraft:oak_log[axis=x]".toByteArray())
+            repeat(4096) { word(if (it % 16 == 0) 1 else 0) }
+        }.toByteArray()
+        val region = native.region(mixed, ByteArray(1024))
+        assertContentEquals(edge, region.edge(0))
+        assertContentEquals(native.patch(byteArrayOf(), listOf(Patch(0, zero, live))).png, region.png)
     }
 
     @Test fun fullAndIncrementalMatch() = Native(dir).use { native ->

@@ -26,38 +26,26 @@ fn render_normal_tile(block_color: &BlockColor, y_pos_item: &YPosItem, north_y: 
     } = &y_pos_item;
     let y = y_pos.real_y();
 
-    let base_color: Option<BaseColor> = 'base: {
-        match block_color.kind {
-            BaseColorType::Normal(base_color) => Some(base_color),
-            BaseColorType::Bed(base_color) => {
-                let Some(ref properties) = paletted_block.properties else {
-                    break 'base None;
-                };
-                let Some(part) = properties.get("part") else {
-                    break 'base None;
-                };
-
-                match part.as_str() {
-                    "head" => Some(BaseColor::Wool),
-                    "foot" => Some(base_color),
-                    _ => None,
-                }
-            }
-            BaseColorType::Axis(y, other) => {
-                let Some(ref properties) = paletted_block.properties else {
-                    break 'base None;
-                };
-                let Some(axis) = properties.get("axis") else {
-                    break 'base None;
-                };
-
-                match axis.as_str() {
-                    "y" => Some(y),
-                    "x" | "z" => Some(other),
-                    _ => None,
-                }
-            }
-        }
+    // Compact 26.3 palette entries omit the default state.
+    let property = |key: &str| {
+        paletted_block
+            .properties
+            .as_ref()?
+            .get(key)
+            .map(String::as_str)
+    };
+    let base_color = match block_color.kind {
+        BaseColorType::Normal(base_color) => Some(base_color),
+        BaseColorType::Bed(base_color) => match property("part") {
+            Some("head") => Some(BaseColor::Wool),
+            Some("foot") | None => Some(base_color),
+            _ => None,
+        },
+        BaseColorType::Axis(vertical, other) => match property("axis") {
+            Some("y") | None => Some(vertical),
+            Some("x" | "z") => Some(other),
+            _ => None,
+        },
     };
 
     let map_color = match base_color {

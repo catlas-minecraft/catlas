@@ -7,6 +7,11 @@ pub enum CatlasRenderError {
     #[error("Failed read chunk:")]
     ReadChunkError(#[source] fastanvil::Error),
 
-    #[error("Failed deserialize chunk: {}", .0)]
-    ChunkDerError(#[source] fastnbt::error::Error),
+    #[error("Failed to deserialize region-local chunk ({x}, {z}): {source}")]
+    ChunkDerError {
+        x: usize,
+        z: usize,
+        #[source]
+        source: fastnbt::error::Error,
+    },
 }

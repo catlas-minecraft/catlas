@@ -104,8 +104,8 @@ pub fn render_region<S: Read + Write + Seek>(
                 continue;
             };
 
-            let chunk =
-                fastnbt::from_bytes::<Chunk>(&chunk).map_err(CatlasRenderError::ChunkDerError)?;
+            let chunk = fastnbt::from_bytes::<Chunk>(&chunk)
+                .map_err(|source| CatlasRenderError::ChunkDerError { x, z, source })?;
 
             if chunk.data_version < 2529 {
                 println!("Skipping chunk");

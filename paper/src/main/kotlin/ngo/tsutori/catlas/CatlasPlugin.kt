@@ -219,8 +219,13 @@ private class Engine(private val plugin: CatlasPlugin, val worlds: Map<String, T
                         if (full) renderer.scheduleFull()
                         val deferred = if (uploadsOnly) 0 else renderer.render()
                         renderer.publish(uploads, concurrency)
-                        check(deferred == 0) { "$deferred render operations deferred" }
-                        if (name != null) plugin.logger.info("Finished Catlas job for $key")
+                        if (deferred > 0) {
+                            // Renderer already logged each failed tile. Keep the retry status
+                            // without manufacturing an exception on every scheduled pass.
+                            error = "$key: $deferred render operations deferred"
+                        } else if (name != null) {
+                            plugin.logger.info("Finished Catlas job for $key")
+                        }
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) {
                         error = "$key: ${e.message}"
