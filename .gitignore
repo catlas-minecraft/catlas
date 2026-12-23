@@ -4,3 +4,6 @@
 /out
 
 /assets/**
+
+.envrc
+.direnv
