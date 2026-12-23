@@ -94,6 +94,47 @@ class RendererTest {
         assertFails { native.scan(Files.write(dir.resolve("partial"), ByteArray(128)), null) }
     }
 
+    @Test fun finalSectorPaddingIsOptionalButChunkDataIsRequired() = Native(dir).use { native ->
+        val nbt = chunk()
+        val file = fixture(1023 to nbt)
+        val padded = Files.readAllBytes(file)
+        val header = native.scan(file, null).header
+        val expected = native.region(file, ByteArray(1024))
+        val end = 8192 + 4 + 1 + nbt.size
+        for (length in listOf(end, end + 1)) {
+            Files.write(file, padded.copyOf(length))
+            assertTrue(native.scan(file, header).changed.isEmpty())
+            val frame = native.region(file, ByteArray(1024))
+            assertContentEquals(expected.png, frame.png)
+            assertContentEquals(edge, frame.edge(1023))
+        }
+        Files.write(file, padded.copyOf(end - 1))
+        val error = assertFailsWith<IllegalStateException> { native.scan(file, header) }
+        assertContains(error.message.orEmpty(), "slot 1023")
+        assertContains(error.message.orEmpty(), "declared=")
+    }
+
+    @Test fun incompleteLastWriteRetriesWithoutReplacingPublishedTile() = Native(dir).use { native ->
+        State(db).use { state ->
+            val renderer = renderer(state, native)
+            fixture(31 to chunk())
+            assertEquals(0, renderer.render())
+            val baseline = state.header("world", origin)
+            val original = state.current("world", origin)
+            val nbt = chunk(y = -1)
+            val file = fixture(31 to nbt, timestamp = 2)
+            val unpadded = Files.readAllBytes(file).copyOf(8192 + 5 + nbt.size)
+            Files.write(file, unpadded.copyOf(unpadded.size - 1))
+            assertEquals(1, renderer.render(automatic = true))
+            assertContentEquals(baseline, state.header("world", origin))
+            assertEquals(original, state.current("world", origin))
+            Files.write(file, unpadded)
+            assertEquals(0, renderer.render(automatic = true))
+            assertEquals(2L, state.current("world", origin)?.revision)
+            assertContentEquals(native.scan(file, null).header, state.header("world", origin))
+        }
+    }
+
     @Test fun signedBoundaryAndRestart() {
         val north = ChunkPos(-1, -1)
         val south = north.south

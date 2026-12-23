@@ -7,7 +7,7 @@ use image::{ImageFormat, Rgba, RgbaImage};
 use std::{
     error::Error,
     fs::File,
-    io::{Cursor, Read},
+    io::{Cursor, Read, Seek, SeekFrom},
     slice, str,
 };
 
@@ -48,7 +48,50 @@ impl<'a> Input<'a> {
 
 // Anvil stores 1024 big-endian sector locations followed by 1024 timestamps.
 // Keep the original 8 KiB in SQLite so each scan needs one row per region.
-const HEADER: usize = 8192;
+const SECTOR: usize = 4096;
+const HEADER: usize = 2 * SECTOR;
+
+fn validate_location(
+    file: &mut (impl Read + Seek),
+    size: u64,
+    slot: u16,
+    entry: u32,
+) -> Result<()> {
+    if entry == 0 {
+        return Ok(());
+    }
+    let sector = SECTOR as u64;
+    let offset = u64::from(entry >> 8);
+    let count = u64::from(entry & 255);
+    if offset < 2 || count == 0 || offset + count > size.div_ceil(sector) {
+        return Err(format!(
+            "invalid MCA location at slot {slot}: offset={offset}, sectors={count}, file bytes={size}"
+        ).into());
+    }
+    if (offset + count) * sector > size {
+        // A live region may end immediately after the last compressed chunk.
+        // Only that partial sector needs a read beyond the header. The length
+        // includes the compression byte but not the length prefix itself.
+        let start = offset * sector;
+        let available = size - start;
+        if available < 5 {
+            return Err(format!("incomplete MCA chunk header at slot {slot}").into());
+        }
+        file.seek(SeekFrom::Start(start))?;
+        let mut prefix = [0; 4];
+        file.read_exact(&mut prefix)?;
+        let length = u64::from(u32::from_be_bytes(prefix));
+        if length == 0 || length + 4 > available {
+            return Err(format!(
+                "invalid MCA chunk length at slot {slot}: declared={length}, available={}",
+                available - 4
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
 fn scan_header(mut input: Input<'_>) -> Result<Vec<u8>> {
     let mut file = File::open(str::from_utf8(input.blob()?)?)?;
     let old = input.blob()?;
@@ -61,13 +104,9 @@ fn scan_header(mut input: Input<'_>) -> Result<Vec<u8>> {
     for i in 0..1024u16 {
         let start = 4 * usize::from(i);
         let loc = start..start + 4;
-        let time = start + 4096..start + 4100;
+        let time = start + SECTOR..start + SECTOR + 4;
         let entry = u32::from_be_bytes(out[loc.clone()].try_into()?);
-        let offset = u64::from(entry >> 8);
-        let count = u64::from(entry & 255);
-        if entry != 0 && (offset < 2 || count == 0 || (offset + count) * 4096 > size) {
-            return Err(format!("invalid MCA location at slot {i}").into());
-        }
+        validate_location(&mut file, size, i, entry)?;
         if !old.is_empty()
             && (old[loc.clone()] != out[loc] || (entry != 0 && old[time.clone()] != out[time]))
         {
@@ -167,7 +206,8 @@ pub extern "C" fn catlas_abi_version() -> i32 {
     2
 }
 
-/// Returns bytes written, or a negative status. Neither buffer is retained.
+/// Returns bytes written, or a negative status. On -3, dst contains a
+/// NUL-terminated UTF-8 diagnostic if it fits. Neither buffer is retained.
 ///
 /// # Safety
 /// Caller supplies disjoint readable/writable buffers valid for the specified lengths.
@@ -190,7 +230,13 @@ pub unsafe extern "C" fn catlas_render(
         }
         Ok(Ok(_)) => -2,
         Ok(Err(e)) => {
-            eprintln!("Catlas render failed: {e}");
+            let message = e.to_string();
+            let output = unsafe { slice::from_raw_parts_mut(dst, capacity as usize) };
+            output[0] = 0;
+            if message.len() < output.len() {
+                output[..message.len()].copy_from_slice(message.as_bytes());
+                output[message.len()] = 0;
+            }
             -3
         }
         Err(_) => -4,
@@ -200,6 +246,29 @@ pub unsafe extern "C" fn catlas_render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unpadded_last_chunk_requires_complete_payload() {
+        let mut bytes = vec![0; HEADER + SECTOR + 13];
+        let length = (SECTOR + 9) as u32;
+        bytes[HEADER..HEADER + 4].copy_from_slice(&length.to_be_bytes());
+        let size = bytes.len() as u64;
+        let mut file = Cursor::new(bytes);
+        let location = (2 << 8) | 2;
+        validate_location(&mut file, size, 1023, location).unwrap();
+        assert!(validate_location(&mut file, size - 1, 1023, location).is_err());
+        assert!(validate_location(&mut file, size, 31, location + 1).is_err());
+        assert!(validate_location(&mut file, size, 31, 2 << 8).is_err());
+        assert!(validate_location(&mut file, size, 31, 257).is_err());
+        assert!(validate_location(&mut file, size, 31, 1025).is_err());
+    }
+
+    #[test]
+    fn padded_chunks_do_not_require_extra_reads() {
+        let mut file = Cursor::new(Vec::<u8>::new());
+        validate_location(&mut file, (3 * SECTOR) as u64, 31, 513).unwrap();
+        assert_eq!(file.position(), 0);
+    }
+
     #[test]
     fn invalid_inputs() {
         for op in 0..=4 {

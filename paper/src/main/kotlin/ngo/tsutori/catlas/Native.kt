@@ -74,7 +74,10 @@ internal class Native(dir: Path) : AutoCloseable {
         input.copyFrom(MemorySegment.ofArray(wire.toByteArray()))
         val output = buffers.allocate(capacity)
         val n = render.invokeExact(op, input, wire.size(), output, output.byteSize().toInt()) as Int
-        check(n in 0..output.byteSize().toInt()) { "Catlas native operation $op failed ($n)" }
+        check(n in 0..output.byteSize().toInt()) {
+            val detail = if (n == -3) output.getString(0) else ""
+            detail.ifEmpty { "Catlas native operation $op failed ($n)" }
+        }
         output.asSlice(0, n.toLong()).toArray(JAVA_BYTE)
     }
 
