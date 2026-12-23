@@ -56,14 +56,24 @@ impl Iterator for WorldRenderer {
     type Item = WorldRenderResult;
 
     fn next(&mut self) -> Option<Self::Item> {
-        let (region_x, region_z) = self.regions_iter.next()?;
+        let (region_x, region_z, mut region) = loop {
+            let (region_x, region_z) = self.regions_iter.next()?;
 
-        let region = File::open(
-            self.world_path
-                .join(format!("r.{}.{}.mca", region_x, region_z)),
-        )
-        .unwrap();
-        let mut region = Region::from_stream(region).unwrap();
+            let region = File::open(
+                self.world_path
+                    .join(format!("r.{}.{}.mca", region_x, region_z)),
+            )
+            .unwrap();
+            let Ok(region) = Region::from_stream(region) else {
+                println!(
+                    "Failed to read region file r.{}.{}.mca, skipping...",
+                    region_x, region_z
+                );
+                continue;
+            };
+
+            break (region_x, region_z, region);
+        };
 
         let Ok(map) = region.render(&mut self.north_top_coords) else {
             self.north_top_coords = [[0; Section::SIZE as usize]; REGION_SIZE];

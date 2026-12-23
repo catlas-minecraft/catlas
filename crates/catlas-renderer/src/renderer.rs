@@ -94,9 +94,16 @@ where
                     continue;
                 };
 
-                let mut chunk: ChunkReader = fastnbt::from_bytes::<Chunk>(&chunk)
-                    .map_err(CatlasRenderError::ChunkDerError)?
-                    .into();
+                let chunk = fastnbt::from_bytes::<Chunk>(&chunk)
+                    .map_err(CatlasRenderError::ChunkDerError)?;
+
+                if chunk.data_version < 2529 {
+                    println!("Skipping chunk");
+                    north_y_coords[x] = [Chunk::Y_BOTTOM; Section::SIZE as usize];
+                    continue;
+                }
+
+                let mut chunk: ChunkReader = chunk.into();
                 let chunk_map = chunk.render(&mut north_y_coords[x]);
 
                 let start =
