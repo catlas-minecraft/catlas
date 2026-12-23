@@ -82,7 +82,7 @@ impl FullBlockStatesReader {
         shifted as u16 & self.block_bit_mask
     }
 
-    pub fn y_direction_iter(&self, x: u8, z: u8) -> FullBlockStateYDirectionIter {
+    pub fn y_direction_iter<'a>(&'a self, x: u8, z: u8) -> FullBlockStateYDirectionIter<'a> {
         FullBlockStateYDirectionIter::new(self, x, z)
     }
 }

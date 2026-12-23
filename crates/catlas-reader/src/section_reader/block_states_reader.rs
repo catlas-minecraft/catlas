@@ -71,7 +71,7 @@ impl SingleBlockStatesReader {
         SingleBlockStatesReader { base: block_states }
     }
 
-    pub fn get_sect_y_item(&self) -> SectYItem {
+    pub fn get_sect_y_item<'a>(&'a self) -> SectYItem<'a> {
         SectYItem::Single {
             paletted_block: self.get_block(),
         }
