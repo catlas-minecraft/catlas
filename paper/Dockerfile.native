@@ -1,0 +1,8 @@
+FROM rust:slim AS build
+WORKDIR /build
+COPY Cargo.toml Cargo.lock ./
+COPY src src
+COPY crates crates
+RUN cargo build --locked --release -p catlas-ffi
+FROM scratch
+COPY --from=build /build/target/release/libcatlas_ffi.so /linux-x86_64/

@@ -1,0 +1,20 @@
+worlds:
+  world:
+    enabled: true
+    prefix: tiles/world
+
+render:
+  full-render-on-startup: false
+  incremental:
+    enabled: true
+    interval-seconds: 30
+  min-zoom: 8
+  workers: 2
+
+storage:
+  # Leave endpoint empty for AWS S3. Set the bucket before enabling Catlas.
+  endpoint: ''
+  region: us-east-1
+  bucket: ''
+  path-style: true
+  upload-concurrency: 4

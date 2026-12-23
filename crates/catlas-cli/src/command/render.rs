@@ -4,7 +4,7 @@ use catlas_models::Section;
 use clap::Args;
 use image::RgbaImage;
 
-use super::slippy;
+use catlas_core::slippy;
 
 #[derive(Debug, Args)]
 pub struct RenderOption {

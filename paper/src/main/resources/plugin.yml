@@ -1,0 +1,12 @@
+name: Catlas
+version: '${version}'
+main: ngo.tsutori.catlas.CatlasPlugin
+api-version: '26.3'
+commands:
+  catlas:
+    description: Render and synchronize Catlas map tiles
+    usage: /catlas <render|update> <world> | /catlas <status|cancel|reload>
+    permission: catlas.admin
+permissions:
+  catlas.admin:
+    default: op

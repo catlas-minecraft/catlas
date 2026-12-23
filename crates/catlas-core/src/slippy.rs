@@ -5,11 +5,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) const MAX_ZOOM: u8 = 17;
-const SIZE: u32 = 512;
+pub const MAX_ZOOM: u8 = 17;
+pub const SIZE: u32 = 512;
 type Tile = (i32, i32);
 
-fn parent((x, y): Tile) -> Tile {
+pub fn parent((x, y): Tile) -> Tile {
     (x.div_euclid(2), y.div_euclid(2))
 }
 
@@ -19,7 +19,7 @@ fn path(out: &Path, zoom: u8, (x, y): Tile) -> PathBuf {
         .join(format!("{y}.png"))
 }
 
-pub(super) fn save(out: &Path, zoom: u8, tile: Tile, img: &RgbaImage) -> ImageResult<bool> {
+pub fn save(out: &Path, zoom: u8, tile: Tile, img: &RgbaImage) -> ImageResult<bool> {
     if img.pixels().all(|p| p[3] == 0) {
         return Ok(false);
     }
@@ -29,11 +29,7 @@ pub(super) fn save(out: &Path, zoom: u8, tile: Tile, img: &RgbaImage) -> ImageRe
     Ok(true)
 }
 
-pub(super) fn generate_parents(
-    out: &Path,
-    mut children: HashSet<Tile>,
-    min_zoom: u8,
-) -> ImageResult<()> {
+pub fn generate_parents(out: &Path, mut children: HashSet<Tile>, min_zoom: u8) -> ImageResult<()> {
     for zoom in (min_zoom..MAX_ZOOM).rev() {
         let parents: HashSet<_> = children.iter().copied().map(parent).collect();
         let mut written = HashSet::new();
@@ -44,15 +40,7 @@ pub(super) fn generate_parents(
                     let child = (2 * x + dx, 2 * y + dy);
                     if children.contains(&child) {
                         let src = image::open(path(out, zoom + 1, child))?.into_rgba8();
-                        for sy in 0..SIZE / 2 {
-                            for sx in 0..SIZE / 2 {
-                                img.put_pixel(
-                                    dx as u32 * SIZE / 2 + sx,
-                                    dy as u32 * SIZE / 2 + sy,
-                                    average(&src, 2 * sx, 2 * sy),
-                                );
-                            }
-                        }
+                        add_child(&mut img, &src, dx as u32, dy as u32);
                     }
                 }
             }
@@ -63,6 +51,18 @@ pub(super) fn generate_parents(
         children = written;
     }
     Ok(())
+}
+
+pub fn add_child(dst: &mut RgbaImage, src: &RgbaImage, dx: u32, dy: u32) {
+    for sy in 0..SIZE / 2 {
+        for sx in 0..SIZE / 2 {
+            dst.put_pixel(
+                dx * SIZE / 2 + sx,
+                dy * SIZE / 2 + sy,
+                average(src, 2 * sx, 2 * sy),
+            );
+        }
+    }
 }
 
 // Weight colors by coverage so missing pixels don't darken tile edges.

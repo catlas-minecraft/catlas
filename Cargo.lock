@@ -232,6 +232,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "catlas-ffi"
+version = "0.1.0"
+dependencies = [
+ "catlas-core",
+ "catlas-models",
+ "catlas-reader",
+ "catlas-renderer",
+ "fastanvil",
+ "fastnbt",
+ "image 0.25.2",
+]
+
+[[package]]
 name = "catlas-models"
 version = "0.1.0"
 dependencies = [

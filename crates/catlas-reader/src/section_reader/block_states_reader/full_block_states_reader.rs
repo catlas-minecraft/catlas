@@ -20,8 +20,8 @@ impl FullBlockStatesReader {
     ///
     /// Returns the number of digits in binary for the number of pallets
     /// ```
-    /// let palette_len: u8    = 0b00000111;
-    /// let zeros          = palette_len.leadning_zeros(); // Return 5
+    /// let palette_len: u8 = 0b00000111;
+    /// let zeros          = palette_len.leading_zeros(); // Return 5
     ///
     /// assert!(u8::BITS - zeros == 3);
     /// ```
@@ -39,8 +39,9 @@ impl FullBlockStatesReader {
 
     ///
     /// ```
-    /// assert!(0b111 == SectionReader::to_bit_mask(3));
-    /// assert!(0b11111 == SectionReader::to_bit_mask(5));
+    /// use catlas_reader::block_states_reader::FullBlockStatesReader;
+    /// assert!(0b111 == FullBlockStatesReader::to_bit_mask(3));
+    /// assert!(0b11111 == FullBlockStatesReader::to_bit_mask(5));
     /// ```
     ///
     pub fn to_bit_mask(data_bits: u32) -> u16 {
@@ -125,13 +126,7 @@ impl<'a> FullBlockStateYDirectionIter<'a> {
     }
 }
 
-/// ```
-/// let section_reader = SectionReader::new();
-///
-/// for (y, pallette_idx) in section_reader.topdown_iter() {
-///     // Your code
-/// }
-/// ```
+/// Visits the column from its highest block down to y=0.
 impl<'a> Iterator for FullBlockStateYDirectionIter<'a> {
     type Item = SectYItem<'a>;
 

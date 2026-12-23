@@ -77,49 +77,60 @@ where
     type NorthYCoords = [[i32; Section::SIZE as usize]; REGION_SIZE];
 
     fn render(&mut self, north_y_coords: &mut Self::NorthYCoords) -> Self::Map {
-        const MAPCOLOR_NONE: MapColor = MapColor::none();
-        let mut map =
-            vec![
-                MAPCOLOR_NONE;
-                Section::SIZE as usize * Section::SIZE as usize * REGION_SIZE * REGION_SIZE
-            ];
+        render_region(self, north_y_coords, |_, _, _| {})
+    }
+}
 
-        for x in 0..REGION_SIZE {
-            for z in 0..REGION_SIZE {
-                let Some(chunk) = self
-                    .read_chunk(x, z)
-                    .map_err(CatlasRenderError::ReadChunkError)?
-                else {
-                    north_y_coords[x] = [Chunk::Y_BOTTOM; Section::SIZE as usize];
-                    continue;
-                };
+/// Report each chunk's southern edge, including missing chunks, in local coordinates.
+pub fn render_region<S: Read + Write + Seek>(
+    region: &mut Region<S>,
+    north_y_coords: &mut [[i32; 16]; REGION_SIZE],
+    mut record: impl FnMut(usize, usize, &[i32; 16]),
+) -> Result<Vec<MapColor>> {
+    const MAPCOLOR_NONE: MapColor = MapColor::none();
+    let mut map = vec![
+        MAPCOLOR_NONE;
+        Section::SIZE as usize * Section::SIZE as usize * REGION_SIZE * REGION_SIZE
+    ];
 
-                let chunk = fastnbt::from_bytes::<Chunk>(&chunk)
-                    .map_err(CatlasRenderError::ChunkDerError)?;
+    for x in 0..REGION_SIZE {
+        for z in 0..REGION_SIZE {
+            let Some(chunk) = region
+                .read_chunk(x, z)
+                .map_err(CatlasRenderError::ReadChunkError)?
+            else {
+                north_y_coords[x] = [Chunk::Y_BOTTOM; Section::SIZE as usize];
+                record(x, z, &north_y_coords[x]);
+                continue;
+            };
 
-                if chunk.data_version < 2529 {
-                    println!("Skipping chunk");
-                    north_y_coords[x] = [Chunk::Y_BOTTOM; Section::SIZE as usize];
-                    continue;
-                }
+            let chunk =
+                fastnbt::from_bytes::<Chunk>(&chunk).map_err(CatlasRenderError::ChunkDerError)?;
 
-                let mut chunk: ChunkReader = chunk.into();
-                let chunk_map = chunk.render(&mut north_y_coords[x]);
+            if chunk.data_version < 2529 {
+                println!("Skipping chunk");
+                north_y_coords[x] = [Chunk::Y_BOTTOM; Section::SIZE as usize];
+                record(x, z, &north_y_coords[x]);
+                continue;
+            }
 
-                let start =
-                    x * Section::SIZE as usize + z * (Section::SIZE as usize).pow(2) * REGION_SIZE;
+            let mut chunk: ChunkReader = chunk.into();
+            let chunk_map = chunk.render(&mut north_y_coords[x]);
 
-                for chunk_z in 0..Section::SIZE as usize {
-                    let start = start + chunk_z * Section::SIZE as usize * REGION_SIZE;
-                    let chunk_start = chunk_z * Section::SIZE as usize;
+            record(x, z, &north_y_coords[x]);
+            let start =
+                x * Section::SIZE as usize + z * (Section::SIZE as usize).pow(2) * REGION_SIZE;
 
-                    map[start..start + Section::SIZE as usize].clone_from_slice(
-                        &chunk_map[chunk_start..chunk_start + Section::SIZE as usize],
-                    );
-                }
+            for chunk_z in 0..Section::SIZE as usize {
+                let start = start + chunk_z * Section::SIZE as usize * REGION_SIZE;
+                let chunk_start = chunk_z * Section::SIZE as usize;
+
+                map[start..start + Section::SIZE as usize].clone_from_slice(
+                    &chunk_map[chunk_start..chunk_start + Section::SIZE as usize],
+                );
             }
         }
-
-        Ok(map)
     }
+
+    Ok(map)
 }

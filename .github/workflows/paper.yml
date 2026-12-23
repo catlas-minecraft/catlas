@@ -1,0 +1,50 @@
+name: Paper plugin
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+            suffix: so
+          - runner: macos-15
+            platform: macos-arm64
+            suffix: dylib
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - run: cargo test --workspace --locked
+      - run: ./gradlew test
+        working-directory: paper
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}
+          path: target/release/libcatlas_ffi.${{ matrix.suffix }}
+          if-no-files-found: error
+  jar:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: actions/download-artifact@v4
+        with:
+          path: paper/natives
+      - run: ./gradlew -Pprebuilt build
+        working-directory: paper
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catlas-paper
+          path: paper/build/libs/*-all.jar
+          if-no-files-found: error

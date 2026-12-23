@@ -1,0 +1,16 @@
+[package]
+name = "catlas-ffi"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+catlas-core.workspace = true
+catlas-renderer.workspace = true
+catlas-reader.workspace = true
+catlas-models.workspace = true
+fastanvil.workspace = true
+fastnbt.workspace = true
+image.workspace = true
