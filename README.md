@@ -15,9 +15,12 @@ Catlas is a vanilla-like map renderer for Minecraft.
 
 ```bash
 catlas render <region-directory> --out ./out
+catlas render <region-directory> --format png --out ./png-tiles
 ```
 
-512×512px固定の符号付き座標のタイルを `<out>/<zoom>/<x>/<y>.png` に出力します。
+出力形式は `--format gif`（既定）または `--format png` で指定します。GIFは最大256色で、半透明は表現できません。
+
+512×512px固定の符号付き座標のタイルを `<out>/<zoom>/<x>/<y>.gif` に出力します。
 
 ### Slippy Map
 
@@ -28,7 +31,7 @@ catlas render <region-directory> --out ./out
 catlas render <region-directory> --min-zoom 17 --out ./tiles
 ```
 
-z17では1ブロックが1px、1 regionが1タイルです。region座標 (x, z) をそのまま使い、例えば (-1, -1) は `17/-1/-1.png` に出力します。
+z17では1ブロックが1px、1 regionが1タイルです。region座標 (x, z) をそのまま使い、例えば (-1, -1) は `17/-1/-1.gif` に出力します。
 親タイルの座標は各軸を2で割り、負の無限大に向けて切り下げます。標準XYZのビューアでは座標変換が必要です。
 ズームを1段下げるごとに子タイルを最大4枚まとめ、透明度を考慮して縦横を半分に縮小します。z8では1 regionが1pxになります。
 未生成部分は透明になり、全透明のタイルは保存しません。
@@ -48,7 +51,9 @@ Paper 26.3、Java 25、macOS arm64 / Linux x86_64（glibc）向けです。Kotli
 5. サーバープロセスにはAWS SDKの標準認証情報を設定します。環境変数なら `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、必要に応じて `AWS_SESSION_TOKEN` を使います。対象prefixへのGetObject、PutObject、DeleteObjectと、未作成キーの404判定に必要なListBucketを許可します。
 6. 起動後に設定を編集した場合は `/catlas reload` を実行します。初回は `/catlas render world` で保存済みの地形を描画します。
 
-S3キーは `<prefix>/<zoom>/<x>/<y>.png` です。例えば `tiles/world/17/-1/0.png` になります。全透明に変わったタイルはS3から削除します。他の用途や別サーバーとprefixを共有しないでください。
+`render.format` は `gif`（既定）または `png` を指定します。既存のPNG出力を続ける場合は `render.format: png` を設定してください。形式ごとに更新履歴とキャッシュを保持します。切り替え後は `/catlas reload` と `/catlas render world` を実行してください。以前の形式のファイルは残ります。
+
+既定のS3キーは `<prefix>/<zoom>/<x>/<y>.gif` です。例えば `tiles/world/17/-1/0.gif` になります。全透明に変わったタイルはS3から削除します。他の用途や別サーバーとprefixを共有しないでください。
 
 ### 運用
 
@@ -83,7 +88,7 @@ S3キーは `<prefix>/<zoom>/<x>/<y>.png` です。例えば `tiles/world/17/-1/
 
 更新日時またはサイズが変わったリージョンでは、先頭8 KiBのチャンク位置とタイムスタンプを比較します。変更されたチャンクと陰影に影響する南隣を描画し、画像が変わったタイルと親タイルを更新します。同じ秒に同じ場所へ上書きされると差分を見逃すことがあります。外部ツールで日時を保持して編集した場合などは `/catlas render <world>` で再描画してください。ファイル内のチャンク削除には対応しますが、ファイルごと取り除いたリージョンのS3タイルは自動削除しません。
 
-`plugins/Catlas/catlas.db` に比較用ヘッダー、南端16列の高さ、更新待ち、生成世代と送信済み世代を保存します。読み取り中に変更を検出した場合や描画失敗時は比較情報を更新せず、再試行します。`cache/<world UUID>/` に未送信分を含む画像を保持します。停止中にDBとキャッシュを一緒にバックアップしてください。出力先を変更した場合は一括描画を実行してください。
+`plugins/Catlas/catlas.db` に比較用ヘッダー、南端16列の高さ、更新待ち、生成世代と送信済み世代を保存します。読み取り中に変更を検出した場合や描画失敗時は比較情報を更新せず、再試行します。GIFでは `cache/<world UUID>-gif/`、PNGでは `cache/<world UUID>/` に未送信分を含む画像を保持します。停止中にDBとキャッシュを一緒にバックアップしてください。出力先を変更した場合は一括描画を実行してください。
 
 `render.min-zoom` は0〜17、`storage.upload-concurrency` は送信の並列数（1〜32）です。
 

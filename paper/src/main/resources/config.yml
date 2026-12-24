@@ -4,6 +4,8 @@ worlds:
     prefix: tiles/world
 
 render:
+  # Output tile format: gif or png
+  format: gif
   # Force all regions on every startup, regardless of incremental settings.
   full-render-on-startup: false
   incremental:

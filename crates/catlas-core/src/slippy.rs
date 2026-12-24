@@ -1,4 +1,4 @@
-use image::{ImageResult, Rgba, RgbaImage};
+use image::{ImageFormat, ImageResult, Rgba, RgbaImage};
 use std::{
     collections::HashSet,
     fs,
@@ -13,23 +13,34 @@ pub fn parent((x, y): Tile) -> Tile {
     (x.div_euclid(2), y.div_euclid(2))
 }
 
-fn path(out: &Path, zoom: u8, (x, y): Tile) -> PathBuf {
+fn path(out: &Path, format: ImageFormat, zoom: u8, (x, y): Tile) -> PathBuf {
     out.join(zoom.to_string())
         .join(x.to_string())
-        .join(format!("{y}.png"))
+        .join(format!("{y}.{}", format.extensions_str()[0]))
 }
 
-pub fn save(out: &Path, zoom: u8, tile: Tile, img: &RgbaImage) -> ImageResult<bool> {
+pub fn save(
+    out: &Path,
+    format: ImageFormat,
+    zoom: u8,
+    tile: Tile,
+    img: &RgbaImage,
+) -> ImageResult<bool> {
     if img.pixels().all(|p| p[3] == 0) {
         return Ok(false);
     }
-    let file = path(out, zoom, tile);
+    let file = path(out, format, zoom, tile);
     fs::create_dir_all(file.parent().unwrap())?;
     img.save(file)?;
     Ok(true)
 }
 
-pub fn generate_parents(out: &Path, mut children: HashSet<Tile>, min_zoom: u8) -> ImageResult<()> {
+pub fn generate_parents(
+    out: &Path,
+    format: ImageFormat,
+    mut children: HashSet<Tile>,
+    min_zoom: u8,
+) -> ImageResult<()> {
     for zoom in (min_zoom..MAX_ZOOM).rev() {
         let parents: HashSet<_> = children.iter().copied().map(parent).collect();
         let mut written = HashSet::new();
@@ -39,12 +50,12 @@ pub fn generate_parents(out: &Path, mut children: HashSet<Tile>, min_zoom: u8) -
                 for dx in 0..2 {
                     let child = (2 * x + dx, 2 * y + dy);
                     if children.contains(&child) {
-                        let src = image::open(path(out, zoom + 1, child))?.into_rgba8();
+                        let src = image::open(path(out, format, zoom + 1, child))?.into_rgba8();
                         add_child(&mut img, &src, dx as u32, dy as u32);
                     }
                 }
             }
-            if save(out, zoom, (x, y), &img)? {
+            if save(out, format, zoom, (x, y), &img)? {
                 written.insert((x, y));
             }
         }
@@ -93,7 +104,7 @@ mod tests {
     #[test]
     fn signed_coordinates() {
         assert_eq!(
-            path(Path::new("out"), 17, (-1, -1)),
+            path(Path::new("out"), ImageFormat::Png, 17, (-1, -1)),
             Path::new("out/17/-1/-1.png")
         );
         assert_eq!(parent((-1, 0)), (-1, 0));
@@ -114,29 +125,31 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("catlas-test-{}", std::process::id()));
         fs::create_dir(&dir)?;
         let out = dir.as_path();
+        let format = ImageFormat::Png;
         let mut tiles = HashSet::new();
-        assert!(!save(out, 17, (0, 0), &RgbaImage::new(SIZE, SIZE))?);
+        assert!(!save(out, format, 17, (0, 0), &RgbaImage::new(SIZE, SIZE))?);
         for i in 0..4 {
             let tile = (i % 2, i / 2);
             let img = RgbaImage::from_pixel(SIZE, SIZE, Rgba([i as u8, 0, 0, 255]));
-            assert!(save(out, 17, tile, &img)?);
+            assert!(save(out, format, 17, tile, &img)?);
             tiles.insert(tile);
         }
-        generate_parents(out, tiles.clone(), 17)?;
+        generate_parents(out, format, tiles.clone(), 17)?;
         assert!(!out.join("16").exists());
         assert!(save(
             out,
+            format,
             17,
             (-1, -1),
             &RgbaImage::from_pixel(SIZE, SIZE, Rgba([255; 4]))
         )?);
         tiles.insert((-1, -1));
-        generate_parents(out, tiles, 8)?;
+        generate_parents(out, format, tiles, 8)?;
         let negative = image::open(out.join("8/-1/-1.png"))?.into_rgba8();
         assert_eq!(negative.get_pixel(511, 511)[3], 255);
         assert_eq!(negative.get_pixel(510, 511)[3], 0);
         for z in 8..=17 {
-            let img = image::open(path(out, z, (0, 0)))?.into_rgba8();
+            let img = image::open(path(out, format, z, (0, 0)))?.into_rgba8();
             assert_eq!(img.dimensions(), (512, 512));
             if z == 16 {
                 for i in 0..4 {
@@ -149,6 +162,13 @@ mod tests {
             }
         }
         assert!(!out.join("7").exists());
+        let gif = ImageFormat::Gif;
+        let solid = RgbaImage::from_pixel(SIZE, SIZE, Rgba([255; 4]));
+        assert!(save(out, gif, 17, (-1, -1), &solid)?);
+        generate_parents(out, gif, HashSet::from([(-1, -1)]), 16)?;
+        let parent = image::open(out.join("16/-1/-1.gif"))?.into_rgba8();
+        assert_eq!(parent.get_pixel(0, 0)[3], 0);
+        assert_eq!(parent.get_pixel(511, 511)[3], 255);
         fs::remove_dir_all(dir)?;
         Ok(())
     }

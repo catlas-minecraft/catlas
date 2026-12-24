@@ -20,7 +20,26 @@ class RendererTest {
     private val db get() = dir.resolve("catlas.db")
     private val target get() = Target("world", dir, "tiles")
     private val storage = MemoryStorage()
-    private val cache get() = Cache(dir.resolve("cache"), storage, target.prefix)
+    private val cache get() = Cache(dir.resolve("cache"), storage, target.prefix, TileFormat.PNG)
+
+    @Test fun gifPublicationAndRecovery() {
+        val gif = Cache(dir.resolve("gif"), storage, "tiles", TileFormat.parse("gif"))
+        val image = java.awt.image.BufferedImage(512, 512, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+        image.setRGB(1, 1, -1)
+        val output = java.io.ByteArrayOutputStream()
+        ImageIO.write(image, "png", output)
+        val v = Version(origin, 1, 1, false)
+        gif.stage(origin, 1, output.toByteArray())
+        gif.publish(v)
+        val key = "tiles/17/0/0.gif"
+        assertEquals("GIF", storage.files.getValue(key).decodeToString(0, 3))
+        gif.retire(v)
+        val recovered = ImageIO.read(gif.read(origin, v).inputStream())
+        assertEquals(0, recovered.getRGB(0, 0) ushr 24)
+        assertEquals(-1, recovered.getRGB(1, 1))
+        gif.publish(v.copy(empty = true))
+        assertFalse(key in storage.files)
+    }
     private val options = ScanOptions(settleSeconds = 0)
 
     private fun renderer(state: State, native: Native, opts: ScanOptions = options, minZoom: Int = 17) =
@@ -278,9 +297,9 @@ class RendererTest {
         var fail = false
         val files = mutableMapOf<String, ByteArray>()
         override fun get(key: String) = files[key]
-        override fun publish(key: String, png: ByteArray) {
+        override fun publish(key: String, bytes: ByteArray) {
             check(!fail)
-            if (png.isEmpty()) files.remove(key) else files[key] = png
+            if (bytes.isEmpty()) files.remove(key) else files[key] = bytes
         }
         override fun close() {}
     }

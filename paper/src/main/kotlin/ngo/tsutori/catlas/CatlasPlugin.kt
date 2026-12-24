@@ -73,6 +73,7 @@ class CatlasPlugin : JavaPlugin() {
 private class Engine(private val plugin: CatlasPlugin, val worlds: Map<String, Target>) : AutoCloseable {
     private val config = plugin.config
     private val root = plugin.dataFolder.toPath()
+    private val format = TileFormat.parse(config.getString("render.format", "gif")!!)
     private val minZoom = config.getInt("render.min-zoom", 8).also { require(it in 0..17) }
     private val incremental = config.getConfigurationSection("render.incremental")
     private val interval = (incremental?.getLong("interval-seconds", 300) ?: 300L).also {
@@ -113,7 +114,9 @@ private class Engine(private val plugin: CatlasPlugin, val worlds: Map<String, T
     }
 
     private val renderers = worlds.mapValues { (key, target) ->
-        Renderer(target, state, native, Cache(root.resolve("cache/${target.id}"), storage, target.prefix),
+        // Keep the original PNG revisions and track GIF uploads independently.
+        val id = if (format == TileFormat.PNG) target.id else "${target.id}-gif"
+        Renderer(target.copy(id = id), state, native, Cache(root.resolve("cache/$id"), storage, target.prefix, format),
             minZoom, options, plugin.logger) { step ->
             if (cancelled || stopping) throw CancellationException()
             status = "$key: $step"

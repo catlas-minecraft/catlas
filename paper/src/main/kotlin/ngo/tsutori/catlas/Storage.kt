@@ -5,6 +5,8 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient
 import software.amazon.awssdk.regions.Region
 import software.amazon.awssdk.services.s3.S3Client
 import software.amazon.awssdk.services.s3.model.S3Exception
+import java.io.ByteArrayOutputStream
+import javax.imageio.ImageIO
 import java.net.URI
 import java.nio.file.Files
 import java.nio.file.Path
@@ -13,7 +15,7 @@ import java.time.Duration
 
 internal interface Storage : AutoCloseable {
     fun get(key: String): ByteArray?
-    fun publish(key: String, png: ByteArray)
+    fun publish(key: String, bytes: ByteArray)
 }
 
 internal class S3(endpoint: String, region: String, private val bucket: String, pathStyle: Boolean) : Storage {
@@ -32,20 +34,42 @@ internal class S3(endpoint: String, region: String, private val bucket: String, 
         if (e.statusCode() == 404) null else throw e
     }
 
-    override fun publish(key: String, png: ByteArray) {
-        if (png.isEmpty()) {
+    override fun publish(key: String, bytes: ByteArray) {
+        if (bytes.isEmpty()) {
             client.deleteObject { it.bucket(bucket).key(key) }
         } else {
-            client.putObject({ it.bucket(bucket).key(key).contentType("image/png") }, RequestBody.fromBytes(png))
+            client.putObject({ it.bucket(bucket).key(key).contentType("image/${key.substringAfterLast('.')}") }, RequestBody.fromBytes(bytes))
         }
     }
 
     override fun close() = client.close()
 }
 
-internal class Cache(private val root: Path, private val storage: Storage, private val prefix: String) {
+internal enum class TileFormat(val extension: String) {
+    GIF("gif"), PNG("png");
+
+    companion object {
+        fun parse(value: String) = entries.firstOrNull { it.extension.equals(value, ignoreCase = true) }
+            ?: error("render.format must be gif or png")
+    }
+
+    // Native rendering and local revisions always use lossless PNG.
+    fun convert(bytes: ByteArray, destination: TileFormat): ByteArray {
+        if (this == destination || bytes.isEmpty()) return bytes
+        val image = ImageIO.read(bytes.inputStream()) ?: error("Invalid tile image")
+        require(image.width == 512 && image.height == 512) { "Invalid tile dimensions" }
+        val output = ByteArrayOutputStream()
+        check(ImageIO.write(image, destination.extension, output))
+        return output.toByteArray()
+    }
+}
+
+internal class Cache(
+    private val root: Path, private val storage: Storage, private val prefix: String,
+    private val format: TileFormat
+) {
     private fun path(t: Tile, revision: Long) = root.resolve("${t.key}.$revision")
-    private fun key(t: Tile) = "$prefix/${t.key}"
+    private fun key(t: Tile) = "$prefix/${t.zoom}/${t.x}/${t.y}.${format.extension}"
 
     fun read(t: Tile, v: Version?): ByteArray {
         if (v?.empty == true) return byteArrayOf()
@@ -54,7 +78,7 @@ internal class Cache(private val root: Path, private val storage: Storage, priva
             if (Files.exists(local)) return Files.readAllBytes(local)
             check(v.uploaded == v.revision) { "Unpublished tile missing: $t. Run a full render." }
         }
-        val bytes = storage.get(key(t))
+        val bytes = storage.get(key(t))?.let { format.convert(it, TileFormat.PNG) }
         if (v == null) return bytes ?: byteArrayOf()
         checkNotNull(bytes) { "Published tile missing: $t. Run a full render." }
         stage(t, v.revision, bytes)
@@ -72,5 +96,5 @@ internal class Cache(private val root: Path, private val storage: Storage, priva
     }
 
     fun retire(v: Version) = Files.deleteIfExists(path(v.tile, v.revision))
-    fun publish(v: Version) = storage.publish(key(v.tile), read(v.tile, v))
+    fun publish(v: Version) = storage.publish(key(v.tile), TileFormat.PNG.convert(read(v.tile, v), format))
 }
