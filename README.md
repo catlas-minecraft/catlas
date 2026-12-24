@@ -22,6 +22,24 @@ catlas render <region-directory> --format png --out ./png-tiles
 
 512×512px固定の符号付き座標のタイルを `<out>/<zoom>/<x>/<y>.gif` に出力します。
 
+### world.json
+
+CLI は出力先直下、Paper は各ワールドの S3 prefix 直下に [world.json](fixtures/world.json) を自動生成します。Paper は起動・再読み込み後に最初の同期が成功すると公開し、送信失敗時は次回の同期で再試行します。生成ファイルへの手編集は上書きされます。
+
+```json
+{
+  "version": 1,
+  "tiles": {
+    "path": "{z}/{x}/{y}.gif",
+    "size": 512,
+    "minZoom": 8,
+    "maxZoom": 17
+  }
+}
+```
+
+Catlas Web の world に公開 URL（例 `/tiles/world/world.json`）を `configUrl` として登録します。マップは JSON の URL を基準に `tiles.path` を解決します。`{z}` はズーム、`{x}` と `{y}` はそれぞれワールドの X、Z 方向の符号付きタイル番号です。別オリジンから配信する場合は JSON と画像の両方に CORS を設定してください。
+
 ### Slippy Map
 
 標準ではz8〜17の10段階を生成します。`--min-zoom` で最小ズームを0〜17の範囲で指定できます。

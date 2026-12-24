@@ -26,8 +26,8 @@ render:
 
 storage:
   # Leave endpoint empty for AWS S3. Set the bucket before enabling Catlas.
-  endpoint: ''
+  endpoint: ""
   region: us-east-1
-  bucket: ''
+  bucket: ""
   path-style: true
   upload-concurrency: 4

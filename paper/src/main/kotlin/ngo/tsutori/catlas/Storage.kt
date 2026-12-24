@@ -38,7 +38,11 @@ internal class S3(endpoint: String, region: String, private val bucket: String, 
         if (bytes.isEmpty()) {
             client.deleteObject { it.bucket(bucket).key(key) }
         } else {
-            client.putObject({ it.bucket(bucket).key(key).contentType("image/${key.substringAfterLast('.')}") }, RequestBody.fromBytes(bytes))
+            client.putObject({
+                it.bucket(bucket).key(key)
+                if (key.endsWith(".json")) it.contentType("application/json").cacheControl("no-cache")
+                else it.contentType("image/${key.substringAfterLast('.')}")
+            }, RequestBody.fromBytes(bytes))
         }
     }
 
@@ -47,6 +51,11 @@ internal class S3(endpoint: String, region: String, private val bucket: String, 
 
 internal enum class TileFormat(val extension: String) {
     GIF("gif"), PNG("png");
+
+    val template get() = "{z}/{x}/{y}.$extension"
+
+    fun config(min: Int) =
+        """{"version":1,"tiles":{"path":"$template","size":512,"minZoom":$min,"maxZoom":17}}"""
 
     companion object {
         fun parse(value: String) = entries.firstOrNull { it.extension.equals(value, ignoreCase = true) }
@@ -69,7 +78,8 @@ internal class Cache(
     private val format: TileFormat
 ) {
     private fun path(t: Tile, revision: Long) = root.resolve("${t.key}.$revision")
-    private fun key(t: Tile) = "$prefix/${t.zoom}/${t.x}/${t.y}.${format.extension}"
+    private fun key(t: Tile) = "$prefix/" + format.template
+        .replace("{z}", t.zoom.toString()).replace("{x}", t.x.toString()).replace("{y}", t.y.toString())
 
     fun read(t: Tile, v: Version?): ByteArray {
         if (v?.empty == true) return byteArrayOf()

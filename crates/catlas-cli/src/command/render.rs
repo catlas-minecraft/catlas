@@ -51,5 +51,28 @@ pub fn render(option: RenderOption) {
     }
 
     slippy::generate_parents(&option.out, format, tiles, option.min_zoom).unwrap();
+    std::fs::create_dir_all(&option.out).unwrap();
+    let tmp = option.out.join("world.json.tmp");
+    std::fs::write(&tmp, world_config(format, option.min_zoom).to_string()).unwrap();
+    std::fs::rename(tmp, option.out.join("world.json")).unwrap();
     println!("Render time: {:?}", now.elapsed());
+}
+
+fn world_config(format: image::ImageFormat, min: u8) -> serde_json::Value {
+    serde_json::json!({"version":1,"tiles":{
+        "path": format!("{{z}}/{{x}}/{{y}}.{}",format.extensions_str()[0]),
+        "size":slippy::SIZE,"minZoom":min,"maxZoom":slippy::MAX_ZOOM
+    }})
+}
+
+#[test]
+fn world_config_matches_tiles() {
+    assert_eq!(
+        world_config(image::ImageFormat::Gif, 8),
+        serde_json::from_str::<serde_json::Value>(include_str!("../../../../fixtures/world.json"))
+            .unwrap()
+    );
+    let png = world_config(image::ImageFormat::Png, 17);
+    assert_eq!(png["tiles"]["path"], "{z}/{x}/{y}.png");
+    assert_eq!(png["tiles"]["minZoom"], 17);
 }

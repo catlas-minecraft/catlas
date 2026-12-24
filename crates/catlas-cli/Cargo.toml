@@ -8,3 +8,4 @@ clap.workspace = true
 catlas-core.workspace = true
 catlas-models.workspace = true
 image.workspace = true
+serde_json.workspace = true

@@ -123,6 +123,8 @@ private class Engine(private val plugin: CatlasPlugin, val worlds: Map<String, T
         }
     }
 
+    private val configured = mutableSetOf<String>()
+
     fun start() {
         val full = config.getBoolean("render.full-render-on-startup")
         submit(null, full, uploadsOnly = !full && !(automatic && scanOnStartup))
@@ -142,6 +144,10 @@ private class Engine(private val plugin: CatlasPlugin, val worlds: Map<String, T
                     try {
                         val deferred = if (uploadsOnly) 0 else renderer.render(full, automatic = name == null && !full)
                         renderer.publish(uploads, concurrency)
+                        if (deferred == 0 && key !in configured && !cancelled && !stopping) {
+                            storage.publish("${worlds.getValue(key).prefix}/world.json", format.config(minZoom).toByteArray())
+                            configured.add(key)
+                        }
                         if (deferred > 0) {
                             // Renderer already logged each failed tile. Keep the retry status
                             // without manufacturing an exception on every scheduled pass.

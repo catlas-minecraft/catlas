@@ -200,6 +200,7 @@ dependencies = [
  "catlas-models",
  "clap",
  "image 0.25.2",
+ "serde_json",
 ]
 
 [[package]]
