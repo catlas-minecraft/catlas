@@ -1,7 +1,11 @@
 package ngo.tsutori.catlas
 
-import org.bukkit.command.Command
-import org.bukkit.command.CommandSender
+import dev.jorel.commandapi.CommandAPI
+import dev.jorel.commandapi.CommandAPICommand
+import dev.jorel.commandapi.CommandAPIPaperConfig
+import dev.jorel.commandapi.arguments.ArgumentSuggestions
+import dev.jorel.commandapi.arguments.GreedyStringArgument
+import dev.jorel.commandapi.executors.CommandExecutor
 import org.bukkit.plugin.java.JavaPlugin
 import java.util.concurrent.*
 import java.util.concurrent.atomic.AtomicBoolean
@@ -10,7 +14,13 @@ import java.util.logging.Level
 class CatlasPlugin : JavaPlugin() {
     private var engine: Engine? = null
 
+    override fun onLoad() {
+        CommandAPI.onLoad(CommandAPIPaperConfig(this))
+        registerCommands()
+    }
+
     override fun onEnable() {
+        CommandAPI.onEnable()
         saveDefaultConfig()
         start()
     }
@@ -36,37 +46,64 @@ class CatlasPlugin : JavaPlugin() {
     }
 
     override fun onDisable() {
-        engine?.close()
-        engine = null
+        try {
+            engine?.close()
+            engine = null
+        } finally {
+            CommandAPI.onDisable()
+        }
     }
 
-    override fun onCommand(sender: CommandSender, command: Command, label: String, args: Array<out String>): Boolean {
+    private fun registerCommands() {
+        CommandAPICommand("catlas")
+            .withShortDescription("Render and synchronize Catlas map tiles")
+            .withPermission("catlas.admin")
+            .withSubcommand(renderCommand("render", full = true))
+            .withSubcommand(renderCommand("update", full = false))
+            .withSubcommand(CommandAPICommand("status").executes(CommandExecutor { sender, _ ->
+                sender.sendMessage(withEngine { it.status })
+            }))
+            .withSubcommand(CommandAPICommand("cancel").executes(CommandExecutor { sender, _ ->
+                sender.sendMessage(withEngine {
+                    it.cancel()
+                    "Cancellation requested."
+                })
+            }))
+            .withSubcommand(CommandAPICommand("reload").executes(CommandExecutor { sender, _ ->
+                sender.sendMessage(reloadCatlas())
+            }))
+            .register(this)
+    }
+
+    private fun renderCommand(operation: String, full: Boolean): CommandAPICommand {
+        val world = GreedyStringArgument("world").replaceSuggestions(
+            ArgumentSuggestions.stringCollection { engine?.worlds?.keys.orEmpty() }
+        )
+        return CommandAPICommand(operation)
+            .withArguments(world)
+            .executes(CommandExecutor { sender, args ->
+                val name = args.getByArgument(world)
+                sender.sendMessage(withEngine { current ->
+                    when {
+                        name !in current.worlds -> "World not enabled: $name"
+                        current.submit(name, full) -> "Catlas $operation queued for $name."
+                        else -> "Catlas is busy. Use /catlas status."
+                    }
+                })
+            })
+    }
+
+    private fun withEngine(action: (Engine) -> String): String =
+        engine?.let(action) ?: "Catlas inactive. Check config.yml and run /catlas reload."
+
+    private fun reloadCatlas(): String {
         val current = engine
-        val op = args.firstOrNull()
-        val response = when {
-            op == "reload" -> {
-                if (current?.busy == true) "Cancel the current job before reloading."
-                else {
-                    current?.close()
-                    engine = null
-                    reloadConfig()
-                    start()
-                    if (engine != null) "Catlas reloaded." else "Catlas inactive. Check the server log."
-                }
-            }
-            current == null -> "Catlas inactive. Check config.yml and run /catlas reload."
-            op == "status" -> current.status
-            op == "cancel" -> { current.cancel(); "Cancellation requested." }
-            op == "render" || op == "update" -> {
-                val name = args.getOrNull(1) ?: return false
-                if (name !in current.worlds) "World not enabled: $name"
-                else if (current.submit(name, op == "render")) "Catlas $op queued for $name."
-                else "Catlas is busy. Use /catlas status."
-            }
-            else -> return false
-        }
-        sender.sendMessage(response)
-        return true
+        if (current?.busy == true) return "Cancel the current job before reloading."
+        current?.close()
+        engine = null
+        reloadConfig()
+        start()
+        return if (engine != null) "Catlas reloaded." else "Catlas inactive. Check the server log."
     }
 }
 

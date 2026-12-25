@@ -16,6 +16,7 @@ repositories {
 val paperApi = "io.papermc.paper:paper-api:26.3.build.277-stable"
 dependencies {
     compileOnly(paperApi)
+    implementation("dev.jorel:commandapi-paper-shade:12.1.0") { isTransitive = false }
     implementation("org.xerial:sqlite-jdbc:3.50.3.0")
     implementation("software.amazon.awssdk:s3:2.32.29") {
         exclude(group = "software.amazon.awssdk", module = "netty-nio-client")
@@ -56,6 +57,7 @@ tasks.processResources {
     }
 }
 tasks.shadowJar {
+    relocate("dev.jorel.commandapi", "ngo.tsutori.catlas.libs.commandapi")
     mergeServiceFiles()
     exclude("META-INF/*.SF", "META-INF/*.RSA", "META-INF/*.DSA")
 }
@@ -74,6 +76,7 @@ val verifyPluginJar = tasks.register("verifyPluginJar") {
         val url = pluginJar.get().asFile.toURI().toURL()
         URLClassLoader(arrayOf(url), ClassLoader.getPlatformClassLoader()).use { loader ->
             loader.loadClass("kotlin.jvm.internal.Intrinsics")
+            loader.loadClass("ngo.tsutori.catlas.libs.commandapi.CommandAPI")
             loader.loadClass("org.sqlite.JDBC")
             loader.loadClass("software.amazon.awssdk.services.s3.S3Client")
         }

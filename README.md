@@ -75,6 +75,8 @@ Paper 26.3、Java 25、macOS arm64 / Linux x86_64（glibc）向けです。Kotli
 
 ### 運用
 
+CommandAPI は配布 JAR に同梱されているため、別途インストールする必要はありません。`render` と `update` では有効なワールド名を Tab キーで補完できます。
+
 コマンドには `catlas.admin` 権限が必要です。既定ではOPに付与されます。
 
 | コマンド | 動作 |
