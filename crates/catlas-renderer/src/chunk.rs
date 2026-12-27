@@ -370,7 +370,6 @@ pub fn render_chunk_nbt(
                     continue;
                 }
 
-                scan_full_section_bits::<17>(&mut scan, section.y, data_bytes, colors);
                 let bits = (usize::BITS - (colors.len() - 1).leading_zeros()).max(4);
                 match bits {
                     4 => scan_full_section_bits4(&mut scan, section.y, data_bytes, colors),
