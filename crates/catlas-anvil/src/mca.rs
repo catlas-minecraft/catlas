@@ -4,40 +4,29 @@ use std::{
     path::Path,
 };
 
-use catlas_colors::BaseColor;
 use flate2::{Decompress, FlushDecompress, Status, read::GzDecoder};
 
-use crate::error::{CatlasRenderError, Result};
+use crate::{
+    error::{AnvilError, Result},
+    header::{HEADER_SIZE, SECTOR_SIZE},
+};
 
-const SECTOR_SIZE: usize = 4096;
-const HEADER_SIZE: usize = 2 * SECTOR_SIZE;
-
-/// Reusable per-thread / per-region scratch buffers to eliminate per-chunk allocations.
-pub struct RenderScratch {
-    pub(crate) io: DecompressScratch,
-    pub(crate) colors_buf: Vec<Option<BaseColor>>,
-}
-
-pub(crate) struct DecompressScratch {
+/// Reusable per-thread / per-region decompression scratch buffers.
+pub struct DecompressScratch {
     zlib: Decompress,
     compressed_buf: Vec<u8>,
     nbt_buf: Vec<u8>,
 }
 
-impl RenderScratch {
+impl DecompressScratch {
     pub fn new() -> Self {
         Self {
-            io: DecompressScratch {
-                zlib: Decompress::new(true),
-                compressed_buf: Vec::with_capacity(16 * 1024),
-                nbt_buf: Vec::with_capacity(64 * 1024),
-            },
-            colors_buf: Vec::with_capacity(64),
+            zlib: Decompress::new(true),
+            compressed_buf: Vec::with_capacity(16 * 1024),
+            nbt_buf: Vec::with_capacity(64 * 1024),
         }
     }
-}
 
-impl DecompressScratch {
     fn decompress_zlib(&mut self, mut input: &[u8]) -> Result<()> {
         self.zlib.reset(true);
         self.nbt_buf.clear();
@@ -56,7 +45,7 @@ impl DecompressScratch {
             let status = self
                 .zlib
                 .decompress_vec(input, &mut self.nbt_buf, FlushDecompress::Finish)
-                .map_err(|e| CatlasRenderError::InvalidMca(format!("zlib inflate error: {e}")))?;
+                .map_err(|e| AnvilError::InvalidMca(format!("zlib inflate error: {e}")))?;
             let consumed = (self.zlib.total_in() - before_in) as usize;
             let produced = (self.zlib.total_out() - before_out) as usize;
             input = &input[consumed..];
@@ -72,7 +61,7 @@ impl DecompressScratch {
                 Status::BufError => {
                     if produced == 0 && consumed == 0 && self.nbt_buf.len() < self.nbt_buf.capacity()
                     {
-                        return Err(CatlasRenderError::InvalidMca(
+                        return Err(AnvilError::InvalidMca(
                             "truncated or corrupt zlib chunk stream".into(),
                         ));
                     }
@@ -88,19 +77,19 @@ impl DecompressScratch {
         let mut decoder = GzDecoder::new(input);
         decoder
             .read_to_end(&mut self.nbt_buf)
-            .map_err(|e| CatlasRenderError::InvalidMca(format!("gzip inflate error: {e}")))?;
+            .map_err(|e| AnvilError::InvalidMca(format!("gzip inflate error: {e}")))?;
         Ok(())
     }
 }
 
-impl Default for RenderScratch {
+impl Default for DecompressScratch {
     fn default() -> Self {
         Self::new()
     }
 }
 
 /// Zero-copy view over an in-memory `.mca` region file.
-/// Supports concurrent chunk decompression across multiple worker threads.
+/// Supports lock-free concurrent chunk decompression across worker threads.
 pub struct McaBuffer<'a> {
     data: &'a [u8],
 }
@@ -108,7 +97,7 @@ pub struct McaBuffer<'a> {
 impl<'a> McaBuffer<'a> {
     pub fn new(data: &'a [u8]) -> Result<Self> {
         if data.len() < HEADER_SIZE {
-            return Err(CatlasRenderError::InvalidMca(format!(
+            return Err(AnvilError::InvalidMca(format!(
                 "region file too small: {} bytes",
                 data.len()
             )));
@@ -134,13 +123,13 @@ impl<'a> McaBuffer<'a> {
         let sector_offset = (entry >> 8) as usize;
         let sector_count = (entry & 0xFF) as usize;
         if sector_offset < 2 || sector_count == 0 {
-            return Err(CatlasRenderError::InvalidMca(format!(
+            return Err(AnvilError::InvalidMca(format!(
                 "invalid location at ({x}, {z}): offset={sector_offset}, count={sector_count}"
             )));
         }
         let start = sector_offset * SECTOR_SIZE;
         if start + 5 > self.data.len() {
-            return Err(CatlasRenderError::InvalidMca(format!(
+            return Err(AnvilError::InvalidMca(format!(
                 "chunk ({x}, {z}) header exceeds region size"
             )));
         }
@@ -152,16 +141,16 @@ impl<'a> McaBuffer<'a> {
         ]) as usize;
         let scheme = self.data[start + 4];
         if length == 0 || start + 4 + length > self.data.len() {
-            return Err(CatlasRenderError::InvalidMca(format!(
+            return Err(AnvilError::InvalidMca(format!(
                 "chunk ({x}, {z}) length {length} exceeds region size"
             )));
         }
         Ok(Some((scheme, &self.data[start + 5..start + 4 + length])))
     }
 
-    /// Decompresses chunk `(x, z)` into `scratch.nbt_buf` (or returns a zero-copy slice for
+    /// Decompresses chunk `(x, z)` into `scratch` (or returns a zero-copy slice for
     /// uncompressed chunks).
-    pub(crate) fn read_chunk_nbt<'s>(
+    pub fn read_chunk_nbt<'s>(
         &self,
         x: usize,
         z: usize,
@@ -183,7 +172,7 @@ impl<'a> McaBuffer<'a> {
                 Ok(Some(&scratch.nbt_buf))
             }
             3 => Ok(Some(payload)),
-            other => Err(CatlasRenderError::InvalidMca(format!(
+            other => Err(AnvilError::InvalidMca(format!(
                 "unsupported chunk compression scheme {other} at ({x}, {z})"
             ))),
         }
@@ -203,7 +192,7 @@ impl McaFile {
         let mut file = File::open(path)?;
         let file_len = file.metadata()?.len();
         if file_len < HEADER_SIZE as u64 {
-            return Err(CatlasRenderError::InvalidMca(format!(
+            return Err(AnvilError::InvalidMca(format!(
                 "region file too small: {file_len} bytes"
             )));
         }
@@ -220,7 +209,7 @@ impl McaFile {
         })
     }
 
-    pub(crate) fn read_chunk_nbt<'s>(
+    pub fn read_chunk_nbt<'s>(
         &mut self,
         x: usize,
         z: usize,
@@ -233,13 +222,13 @@ impl McaFile {
         let sector_offset = u64::from(entry >> 8);
         let sector_count = u64::from(entry & 0xFF);
         if sector_offset < 2 || sector_count == 0 {
-            return Err(CatlasRenderError::InvalidMca(format!(
+            return Err(AnvilError::InvalidMca(format!(
                 "invalid location at ({x}, {z}): offset={sector_offset}, count={sector_count}"
             )));
         }
         let start = sector_offset * SECTOR_SIZE as u64;
         if start + 5 > self.file_len {
-            return Err(CatlasRenderError::InvalidMca(format!(
+            return Err(AnvilError::InvalidMca(format!(
                 "chunk ({x}, {z}) header exceeds region size"
             )));
         }
@@ -249,7 +238,7 @@ impl McaFile {
         let length = u32::from_be_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]) as usize;
         let scheme = prefix[4];
         if length == 0 || start + 4 + length as u64 > self.file_len {
-            return Err(CatlasRenderError::InvalidMca(format!(
+            return Err(AnvilError::InvalidMca(format!(
                 "chunk ({x}, {z}) length {length} exceeds region size"
             )));
         }
@@ -261,13 +250,12 @@ impl McaFile {
             1 => {
                 scratch.nbt_buf.clear();
                 let mut decoder = GzDecoder::new(scratch.compressed_buf.as_slice());
-                decoder.read_to_end(&mut scratch.nbt_buf).map_err(|e| {
-                    CatlasRenderError::InvalidMca(format!("gzip inflate error: {e}"))
-                })?;
+                decoder
+                    .read_to_end(&mut scratch.nbt_buf)
+                    .map_err(|e| AnvilError::InvalidMca(format!("gzip inflate error: {e}")))?;
                 Ok(Some(&scratch.nbt_buf))
             }
             2 => {
-                // Temporarily swap out compressed_buf to avoid overlapping borrows.
                 let compressed = std::mem::take(&mut scratch.compressed_buf);
                 let res = scratch.decompress_zlib(&compressed);
                 scratch.compressed_buf = compressed;
@@ -279,7 +267,7 @@ impl McaFile {
                 scratch.nbt_buf.extend_from_slice(&scratch.compressed_buf);
                 Ok(Some(&scratch.nbt_buf))
             }
-            other => Err(CatlasRenderError::InvalidMca(format!(
+            other => Err(AnvilError::InvalidMca(format!(
                 "unsupported chunk compression scheme {other} at ({x}, {z})"
             ))),
         }

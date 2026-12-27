@@ -106,18 +106,19 @@ checksum = "8f1fe948ff07f4bd06c30984e69f5b4899c516a3ef74f34df92a2df2ab535495"
 name = "catlas"
 version = "0.1.0"
 dependencies = [
- "catlas-cli",
- "clap",
-]
-
-[[package]]
-name = "catlas-cli"
-version = "0.1.0"
-dependencies = [
- "catlas-core",
+ "catlas-tiles",
  "clap",
  "image",
  "serde_json",
+]
+
+[[package]]
+name = "catlas-anvil"
+version = "0.1.0"
+dependencies = [
+ "fastnbt",
+ "flate2",
+ "thiserror",
 ]
 
 [[package]]
@@ -129,7 +130,31 @@ dependencies = [
 ]
 
 [[package]]
-name = "catlas-core"
+name = "catlas-ffi"
+version = "0.1.0"
+dependencies = [
+ "catlas-anvil",
+ "catlas-renderer",
+ "catlas-tiles",
+ "fastnbt",
+ "flate2",
+ "image",
+]
+
+[[package]]
+name = "catlas-renderer"
+version = "0.1.0"
+dependencies = [
+ "catlas-anvil",
+ "catlas-colors",
+ "fastnbt",
+ "flate2",
+ "rayon",
+ "thiserror",
+]
+
+[[package]]
+name = "catlas-tiles"
 version = "0.1.0"
 dependencies = [
  "catlas-colors",
@@ -143,28 +168,6 @@ dependencies = [
  "rayon",
  "regex",
  "rustc-hash",
-]
-
-[[package]]
-name = "catlas-ffi"
-version = "0.1.0"
-dependencies = [
- "catlas-core",
- "catlas-renderer",
- "fastnbt",
- "flate2",
- "image",
-]
-
-[[package]]
-name = "catlas-renderer"
-version = "0.1.0"
-dependencies = [
- "catlas-colors",
- "fastnbt",
- "flate2",
- "rayon",
- "thiserror",
 ]
 
 [[package]]

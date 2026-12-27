@@ -1,21 +1,17 @@
 //! Catlas wire format v2. Except for the raw Anvil header, integers are little endian. Blobs carry a u32
 //! byte count. Empty PNG means a fully transparent tile. See Native.kt.
-use catlas_core::slippy::{SIZE, add_child};
-use catlas_renderer::{
-    McaFile, RenderScratch, render_mca_bytes, render_mca_chunk_from_file,
-};
+use std::{error::Error, fs, slice, str};
+
+use catlas_anvil::{HEADER_SIZE, scan_header as anvil_scan_header};
+use catlas_renderer::{McaFile, RenderScratch, render_mca_bytes, render_mca_chunk_from_file};
+use catlas_tiles::{SIZE, add_child};
 use image::{
     ImageFormat, Rgba, RgbaImage,
     codecs::png::{CompressionType, FilterType, PngEncoder},
 };
-use std::{
-    error::Error,
-    fs::{self, File},
-    io::{Read, Seek, SeekFrom},
-    slice, str,
-};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
 struct Input<'a>(&'a [u8]);
 impl<'a> Input<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
@@ -50,72 +46,17 @@ impl<'a> Input<'a> {
     }
 }
 
-// Anvil stores 1024 big-endian sector locations followed by 1024 timestamps.
-// Keep the original 8 KiB in SQLite so each scan needs one row per region.
-const SECTOR: usize = 4096;
-const HEADER: usize = 2 * SECTOR;
-
-fn validate_location(
-    file: &mut (impl Read + Seek),
-    size: u64,
-    slot: u16,
-    entry: u32,
-) -> Result<()> {
-    if entry == 0 {
-        return Ok(());
-    }
-    let sector = SECTOR as u64;
-    let offset = u64::from(entry >> 8);
-    let count = u64::from(entry & 255);
-    if offset < 2 || count == 0 || offset + count > size.div_ceil(sector) {
-        return Err(format!(
-            "invalid MCA location at slot {slot}: offset={offset}, sectors={count}, file bytes={size}"
-        ).into());
-    }
-    if (offset + count) * sector > size {
-        // A live region may end immediately after the last compressed chunk.
-        // Only that partial sector needs a read beyond the header. The length
-        // includes the compression byte but not the length prefix itself.
-        let start = offset * sector;
-        let available = size - start;
-        if available < 5 {
-            return Err(format!("incomplete MCA chunk header at slot {slot}").into());
-        }
-        file.seek(SeekFrom::Start(start))?;
-        let mut prefix = [0; 4];
-        file.read_exact(&mut prefix)?;
-        let length = u64::from(u32::from_be_bytes(prefix));
-        if length == 0 || length + 4 > available {
-            return Err(format!(
-                "invalid MCA chunk length at slot {slot}: declared={length}, available={}",
-                available - 4
-            )
-            .into());
-        }
-    }
-    Ok(())
-}
-
 fn scan_header(mut input: Input<'_>) -> Result<Vec<u8>> {
-    let mut file = File::open(str::from_utf8(input.blob()?)?)?;
+    let path = str::from_utf8(input.blob()?)?;
     let old = input.blob()?;
-    if !input.0.is_empty() || !(old.is_empty() || old.len() == HEADER) {
+    if !input.0.is_empty() {
         return Err("invalid previous MCA header".into());
     }
-    let size = file.metadata()?.len();
-    let mut out = vec![0; HEADER];
-    file.read_exact(&mut out)?;
-    for i in 0..1024u16 {
-        let start = 4 * usize::from(i);
-        let loc = start..start + 4;
-        let time = start + SECTOR..start + SECTOR + 4;
-        let entry = u32::from_be_bytes(out[loc.clone()].try_into()?);
-        validate_location(&mut file, size, i, entry)?;
-        if !old.is_empty()
-            && (old[loc.clone()] != out[loc] || (entry != 0 && old[time.clone()] != out[time]))
-        {
-            out.extend(i.to_le_bytes());
-        }
+    let scan = anvil_scan_header(path, old)?;
+    let mut out = Vec::with_capacity(HEADER_SIZE + scan.changed.len() * 2);
+    out.extend_from_slice(&scan.header);
+    for slot in scan.changed {
+        out.extend_from_slice(&slot.to_le_bytes());
     }
     Ok(out)
 }
@@ -199,11 +140,8 @@ fn execute(op: i32, bytes: &[u8]) -> Result<Vec<u8>> {
         return Err("trailing bytes".into());
     }
     if tile.as_raw().chunks_exact(4).any(|p| p[3] != 0) {
-        let encoder = PngEncoder::new_with_quality(
-            &mut result,
-            CompressionType::Fast,
-            FilterType::Sub,
-        );
+        let encoder =
+            PngEncoder::new_with_quality(&mut result, CompressionType::Fast, FilterType::Sub);
         tile.write_with_encoder(encoder)?;
     }
     Ok(result)
@@ -254,29 +192,7 @@ pub unsafe extern "C" fn catlas_render(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
-    #[test]
-    fn unpadded_last_chunk_requires_complete_payload() {
-        let mut bytes = vec![0; HEADER + SECTOR + 13];
-        let length = (SECTOR + 9) as u32;
-        bytes[HEADER..HEADER + 4].copy_from_slice(&length.to_be_bytes());
-        let size = bytes.len() as u64;
-        let mut file = Cursor::new(bytes);
-        let location = (2 << 8) | 2;
-        validate_location(&mut file, size, 1023, location).unwrap();
-        assert!(validate_location(&mut file, size - 1, 1023, location).is_err());
-        assert!(validate_location(&mut file, size, 31, location + 1).is_err());
-        assert!(validate_location(&mut file, size, 31, 2 << 8).is_err());
-        assert!(validate_location(&mut file, size, 31, 257).is_err());
-        assert!(validate_location(&mut file, size, 31, 1025).is_err());
-    }
-
-    #[test]
-    fn padded_chunks_do_not_require_extra_reads() {
-        let mut file = Cursor::new(Vec::<u8>::new());
-        validate_location(&mut file, (3 * SECTOR) as u64, 31, 513).unwrap();
-        assert_eq!(file.position(), 0);
-    }
+    use catlas_anvil::SECTOR_SIZE;
 
     #[test]
     fn invalid_inputs() {
@@ -309,7 +225,7 @@ mod tests {
             enc.write_all(&nbt).unwrap();
             enc.finish().unwrap()
         };
-        let mut mca = vec![0u8; HEADER];
+        let mut mca = vec![0u8; HEADER_SIZE];
         let mut next_sector = 2usize;
         for (slot, payload) in [
             (0usize, make_chunk("minecraft:grass_block", 4)),
@@ -317,13 +233,13 @@ mod tests {
         ] {
             let len = (payload.len() + 1) as u32;
             let total = 5 + payload.len();
-            let sectors = total.div_ceil(SECTOR);
+            let sectors = total.div_ceil(SECTOR_SIZE);
             let entry = ((next_sector as u32) << 8) | (sectors as u32);
             mca[slot * 4..slot * 4 + 4].copy_from_slice(&entry.to_be_bytes());
             mca.extend_from_slice(&len.to_be_bytes());
             mca.push(2);
             mca.extend_from_slice(&payload);
-            mca.resize(mca.len() + sectors * SECTOR - total, 0);
+            mca.resize(mca.len() + sectors * SECTOR_SIZE - total, 0);
             next_sector += sectors;
         }
         fs::write(&path, &mca).unwrap();
@@ -339,7 +255,7 @@ mod tests {
         write_blob(&mut req4, path_bytes);
         write_blob(&mut req4, &[]);
         let res4 = execute(4, &req4).unwrap();
-        assert_eq!(res4.len(), HEADER);
+        assert_eq!(res4.len(), HEADER_SIZE);
 
         // op = 1: full region render
         let mut req1 = Vec::new();
@@ -359,10 +275,8 @@ mod tests {
         write_blob(&mut req2, path_bytes);
         write_blob(&mut req2, &[]);
         req2.extend_from_slice(&2u16.to_le_bytes());
-        // chunk index 0 -> (0, 0)
         req2.extend_from_slice(&0u16.to_le_bytes());
         req2.extend_from_slice(&[0u8; 32]);
-        // chunk index 32 -> (0, 1) (Rust carries edge forward from (0, 0))
         req2.extend_from_slice(&32u16.to_le_bytes());
         req2.extend_from_slice(&[0u8; 32]);
         let res2 = execute(2, &req2).unwrap();

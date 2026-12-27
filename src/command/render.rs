@@ -1,8 +1,7 @@
 use std::{path::PathBuf, time};
 
+use catlas_tiles::{MAX_ZOOM, SIZE, render_world_parallel};
 use clap::{Args, ValueEnum};
-
-use catlas_core::{slippy, world_renderer::render_world_parallel};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum Format {
@@ -53,8 +52,8 @@ pub fn render(option: RenderOption) {
 
 fn world_config(format: image::ImageFormat, min: u8) -> serde_json::Value {
     serde_json::json!({"version":1,"tiles":{
-        "path": format!("{{z}}/{{x}}/{{y}}.{}",format.extensions_str()[0]),
-        "size":slippy::SIZE,"minZoom":min,"maxZoom":slippy::MAX_ZOOM
+        "path": format!("{{z}}/{{x}}/{{y}}.{}", format.extensions_str()[0]),
+        "size": SIZE, "minZoom": min, "maxZoom": MAX_ZOOM
     }})
 }
 
@@ -62,7 +61,7 @@ fn world_config(format: image::ImageFormat, min: u8) -> serde_json::Value {
 fn world_config_matches_tiles() {
     assert_eq!(
         world_config(image::ImageFormat::Gif, 8),
-        serde_json::from_str::<serde_json::Value>(include_str!("../../../../fixtures/world.json"))
+        serde_json::from_str::<serde_json::Value>(include_str!("../../fixtures/world.json"))
             .unwrap()
     );
     let png = world_config(image::ImageFormat::Png, 17);

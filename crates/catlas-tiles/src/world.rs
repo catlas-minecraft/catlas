@@ -11,7 +11,11 @@ use image::{ImageFormat, ImageResult, RgbaImage};
 use rayon::prelude::*;
 use regex::Regex;
 
-use crate::slippy;
+use crate::{
+    encode::{save_in_existing_dir, save_map_colors},
+    pyramid::generate_parents_from,
+    slippy::{MAX_ZOOM, SIZE, Tile, add_map_child},
+};
 
 pub struct WorldRenderer {
     regions_iter: Peekable<std::vec::IntoIter<(i32, i32)>>,
@@ -147,15 +151,12 @@ fn render_world_parallel_inner(
         return Ok(());
     }
 
-    // Group regions by z16 parent column `px = rx.div_euclid(2)`, then by `py = rz.div_euclid(2)`.
     let mut px_groups: BTreeMap<i32, BTreeMap<i32, [Option<(i32, i32)>; 4]>> = BTreeMap::new();
     for (rx, rz) in regions {
         let px = rx.div_euclid(2);
         let py = rz.div_euclid(2);
         let dx = rx.rem_euclid(2) as usize;
         let dy = rz.rem_euclid(2) as usize;
-        // Order slots column-major by dx then dy so each rx column runs north-to-south:
-        // slot 0: (dx=0, dy=0), slot 1: (dx=0, dy=1), slot 2: (dx=1, dy=0), slot 3: (dx=1, dy=1)
         px_groups
             .entry(px)
             .or_default()
@@ -168,18 +169,16 @@ fn render_world_parallel_inner(
         .map(|(px, pys)| (px, pys.into_iter().collect()))
         .collect();
 
-    // When there are fewer px-groups than available threads, also parallelize across the 32
-    // chunk columns inside each region using Rayon work-stealing.
     let intra_region_parallel = groups.len() < rayon::current_num_threads();
-    let generate_z16 = min_zoom < slippy::MAX_ZOOM;
+    let generate_z16 = min_zoom < MAX_ZOOM;
 
-    let z16_tiles_per_group: ImageResult<Vec<Vec<slippy::Tile>>> = groups
+    let z16_tiles_per_group: ImageResult<Vec<Vec<Tile>>> = groups
         .par_iter()
         .map(|&(px, ref py_rows)| {
-            let mut north_cols = [[[0i32; 16]; REGION_SIZE]; 2];
+            let mut north_cols = [[[0i32; CHUNK_SIZE]; REGION_SIZE]; 2];
             let mut last_rz = [None::<i32>; 2];
             let mut z16_img = if generate_z16 {
-                Some(RgbaImage::new(slippy::SIZE, slippy::SIZE))
+                Some(RgbaImage::new(SIZE, SIZE))
             } else {
                 None
             };
@@ -201,7 +200,7 @@ fn render_world_parallel_inner(
                             continue;
                         };
                         if last_rz[dx] != Some(rz - 1) {
-                            north_cols[dx] = [[0; 16]; REGION_SIZE];
+                            north_cols[dx] = [[0; CHUNK_SIZE]; REGION_SIZE];
                         }
 
                         let file_path = world_path.join(format!("r.{rx}.{rz}.mca"));
@@ -211,11 +210,7 @@ fn render_world_parallel_inner(
                                 println!(
                                     "Failed to read region file r.{rx}.{rz}.mca, skipping..."
                                 );
-                                // Matches existing WorldRenderer: skipped unreadable files do not
-                                // break last_rz continuity unless a gap exists, wait — existing
-                                // WorldRenderer keeps north_top_coords until a valid region renders
-                                // or a gap is detected. Resetting on unreadable avoids stale edge.
-                                north_cols[dx] = [[0; 16]; REGION_SIZE];
+                                north_cols[dx] = [[0; CHUNK_SIZE]; REGION_SIZE];
                                 last_rz[dx] = None;
                                 continue;
                             }
@@ -228,16 +223,15 @@ fn render_world_parallel_inner(
                         };
 
                         let Ok(map) = rendered else {
-                            north_cols[dx] = [[0; 16]; REGION_SIZE];
+                            north_cols[dx] = [[0; CHUNK_SIZE]; REGION_SIZE];
                             last_rz[dx] = Some(rz);
                             continue;
                         };
                         last_rz[dx] = Some(rz);
 
-                        if slippy::save_map_colors(out, format, slippy::MAX_ZOOM, (rx, rz), &map)?
-                        {
+                        if save_map_colors(out, format, MAX_ZOOM, (rx, rz), &map)? {
                             if let Some(img) = z16_img.as_mut() {
-                                slippy::add_map_child(img, &map, dx as u32, dy as u32);
+                                add_map_child(img, &map, dx as u32, dy as u32);
                                 z16_has_pixels = true;
                             }
                         }
@@ -246,7 +240,7 @@ fn render_world_parallel_inner(
 
                 if z16_has_pixels {
                     if let Some(img) = z16_img.as_ref() {
-                        if slippy::save_in_existing_dir(out, format, 16, (px, py), img)? {
+                        if save_in_existing_dir(out, format, 16, (px, py), img)? {
                             written_z16.push((px, py));
                         }
                     }
@@ -257,10 +251,10 @@ fn render_world_parallel_inner(
         })
         .collect();
 
-    let z16_tiles: HashSet<slippy::Tile> = z16_tiles_per_group?.into_iter().flatten().collect();
+    let z16_tiles: HashSet<Tile> = z16_tiles_per_group?.into_iter().flatten().collect();
 
-    if min_zoom < slippy::MAX_ZOOM - 1 && !z16_tiles.is_empty() {
-        slippy::generate_parents_from(out, format, z16_tiles, slippy::MAX_ZOOM - 1, min_zoom)?;
+    if min_zoom < MAX_ZOOM - 1 && !z16_tiles.is_empty() {
+        generate_parents_from(out, format, z16_tiles, MAX_ZOOM - 1, min_zoom)?;
     }
 
     Ok(())
@@ -269,6 +263,7 @@ fn render_world_parallel_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{encode::save, pyramid::generate_parents};
     use flate2::{Compression, write::ZlibEncoder};
     use std::io::Write;
 
@@ -326,31 +321,20 @@ mod tests {
             let seq_dir = base.join(format!("seq-{label}"));
             let par_dir = base.join(format!("par-{label}"));
 
-            // Sequential reference path
             let mut seq_tiles = HashSet::new();
             for res in WorldRenderer::new(&world).unwrap() {
-                let mut img = RgbaImage::new(slippy::SIZE, slippy::SIZE);
+                let mut img = RgbaImage::new(SIZE, SIZE);
                 for (dst, c) in img.as_mut().chunks_exact_mut(4).zip(res.map.iter()) {
                     dst.copy_from_slice(&c.rgba());
                 }
-                if slippy::save(
-                    &seq_dir,
-                    ImageFormat::Png,
-                    slippy::MAX_ZOOM,
-                    (res.x, res.z),
-                    &img,
-                )
-                .unwrap()
-                {
+                if save(&seq_dir, ImageFormat::Png, MAX_ZOOM, (res.x, res.z), &img).unwrap() {
                     seq_tiles.insert((res.x, res.z));
                 }
             }
-            slippy::generate_parents(&seq_dir, ImageFormat::Png, seq_tiles, 12).unwrap();
+            generate_parents(&seq_dir, ImageFormat::Png, seq_tiles, 12).unwrap();
 
-            // Parallel streaming path
             render_world_parallel(&world, &par_dir, ImageFormat::Png, 12, Some(4)).unwrap();
 
-            // Compare every generated PNG file pixel-for-pixel across all zoom levels.
             let mut checked = 0usize;
             for zoom in 12..=17u8 {
                 let seq_z = seq_dir.join(zoom.to_string());

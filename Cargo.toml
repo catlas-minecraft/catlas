@@ -1,9 +1,7 @@
 [package]
 name = "catlas"
 version = "0.1.0"
-edition = "2021"
-
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+edition = "2024"
 
 [workspace]
 members = ["crates/*"]
@@ -18,22 +16,24 @@ gif = "0.13"
 png = "0.17"
 serde_json = "1.0.108"
 thiserror = "1.0.50"
-image = { version = "0.25.1", default-features = false, features = ["gif", "png"] }
+image = { version = "0.25.1", default-features = false }
 rustc-hash = "2.1.0"
 num-traits = "0.2"
 num-derive = "0.4.2"
-clap = { version = "4.5.32", features = [ "derive" ] }
+clap = { version = "4.5.32", features = ["derive"] }
 regex = "1.11.1"
 
 ## catlas
 catlas-colors = { path = "crates/catlas-colors" }
-catlas-renderer = { path = "crates/catlas-renderer" }
-catlas-core = { path = "crates/catlas-core" }
-catlas-cli = { path = "crates/catlas-cli" }
+catlas-anvil = { path = "crates/catlas-anvil" }
+catlas-renderer = { path = "crates/catlas-renderer", default-features = false }
+catlas-tiles = { path = "crates/catlas-tiles", default-features = false }
 
 [dependencies]
-catlas-cli.workspace = true
+catlas-tiles = { workspace = true, features = ["pipeline"] }
 clap.workspace = true
+image = { workspace = true, features = ["gif", "png"] }
+serde_json.workspace = true
 
 [profile.release]
 lto = "thin"

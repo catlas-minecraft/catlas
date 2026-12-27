@@ -7,9 +7,10 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-catlas-core.workspace = true
+catlas-anvil.workspace = true
 catlas-renderer.workspace = true
-image.workspace = true
+catlas-tiles.workspace = true
+image = { workspace = true, features = ["png"] }
 
 [dev-dependencies]
 fastnbt.workspace = true

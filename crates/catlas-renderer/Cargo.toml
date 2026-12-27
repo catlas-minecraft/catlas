@@ -1,13 +1,18 @@
 [package]
 name = "catlas-renderer"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
+
+[features]
+default = []
+parallel = ["dep:rayon"]
 
 [dependencies]
+catlas-anvil.workspace = true
 catlas-colors.workspace = true
-flate2.workspace = true
-rayon.workspace = true
+rayon = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [dev-dependencies]
 fastnbt.workspace = true
+flate2.workspace = true

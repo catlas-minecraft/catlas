@@ -1,11 +1,32 @@
-use catlas_colors::MapColor;
-use rayon::prelude::*;
+use catlas_anvil::{DecompressScratch, McaBuffer, McaFile};
+use catlas_colors::{BaseColor, MapColor};
 
-use crate::{error::Result, render_chunk_nbt, McaBuffer, McaFile, RenderScratch};
+use crate::{error::Result, render_chunk_nbt};
 
 pub const CHUNK_SIZE: usize = 16;
 pub const REGION_SIZE: usize = 32;
 pub const Y_BOTTOM: i32 = -64;
+
+/// Reusable per-thread / per-region scratch buffers for decompression and palette resolution.
+pub struct RenderScratch {
+    io: DecompressScratch,
+    colors_buf: Vec<Option<BaseColor>>,
+}
+
+impl RenderScratch {
+    pub fn new() -> Self {
+        Self {
+            io: DecompressScratch::new(),
+            colors_buf: Vec::with_capacity(64),
+        }
+    }
+}
+
+impl Default for RenderScratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// Single-threaded full-region renderer operating on an in-memory `.mca` byte slice.
 /// Reports each chunk's southern edge heights (including missing chunks) in local coordinates.
@@ -32,10 +53,13 @@ pub fn render_mca_bytes(
 
 /// Multi-threaded full-region renderer that parallelizes across the 32 independent
 /// chunk columns (`x = 0..32`) using Rayon work-stealing.
+#[cfg(feature = "parallel")]
 pub fn render_mca_bytes_parallel(
     data: &[u8],
     north_y_coords: &mut [[i32; CHUNK_SIZE]; REGION_SIZE],
 ) -> Result<Vec<MapColor>> {
+    use rayon::prelude::*;
+
     let mca = McaBuffer::new(data)?;
     let cols: Result<Vec<Vec<[MapColor; 256]>>> = north_y_coords
         .par_iter_mut()

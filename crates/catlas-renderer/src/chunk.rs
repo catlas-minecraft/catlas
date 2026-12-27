@@ -1,11 +1,13 @@
 use std::cmp::Ordering;
 
+use catlas_anvil::{
+    ParsedChunk, RawBlockStates, RawPaletteSlice, parse_chunk_sections, visit_palette_entries,
+};
 use catlas_colors::{BaseColor, MapColor, MapColorLevel, Palette};
 
 use crate::{
     Y_BOTTOM,
-    error::{CatlasRenderError, Result},
-    nbt::{ParsedChunk, RawBlockStates, parse_chunk_sections, resolve_section_palette},
+    error::{RenderError, Result},
 };
 
 #[derive(Clone, Copy)]
@@ -292,6 +294,27 @@ fn water_color(depth: u8, x: u8, z: u8) -> MapColor {
     MapColor::new(BaseColor::Water, level)
 }
 
+fn resolve_section_palette(
+    raw: RawPaletteSlice<'_>,
+    palette: &Palette,
+    colors_buf: &mut Vec<Option<BaseColor>>,
+) -> catlas_anvil::Result<()> {
+    colors_buf.clear();
+    colors_buf.reserve(raw.len);
+    visit_palette_entries(raw, |name, props| {
+        let color = if props.is_empty() {
+            palette.resolve_pairs(name, &[])
+        } else {
+            palette.resolve_borrowed(name, |key| {
+                props
+                    .iter()
+                    .find_map(|(k, v)| (k.as_ref() == key).then_some(v.as_ref()))
+            })
+        };
+        colors_buf.push(color);
+    })
+}
+
 /// Renders one decompressed chunk NBT buffer directly to a 16×16 `MapColor` array,
 /// updating `north_y_coords` in place with the chunk's southern edge heights.
 pub fn render_chunk_nbt(
@@ -301,10 +324,10 @@ pub fn render_chunk_nbt(
     north_y_coords: &mut [i32; 16],
     colors_buf: &mut Vec<Option<BaseColor>>,
 ) -> Result<[MapColor; 256]> {
-    let parsed = parse_chunk_sections(nbt).map_err(|message| CatlasRenderError::ChunkParseError {
+    let parsed = parse_chunk_sections(nbt).map_err(|source| RenderError::Chunk {
         x: cx,
         z: cz,
-        message,
+        source,
     })?;
 
     let ParsedChunk::Modern {
@@ -325,11 +348,11 @@ pub fn render_chunk_nbt(
         }
         match section.block_states {
             RawBlockStates::Single(raw_pal) => {
-                resolve_section_palette(raw_pal, &palette, colors_buf).map_err(|message| {
-                    CatlasRenderError::ChunkParseError {
+                resolve_section_palette(raw_pal, &palette, colors_buf).map_err(|source| {
+                    RenderError::Chunk {
                         x: cx,
                         z: cz,
-                        message,
+                        source,
                     }
                 })?;
                 let color = colors_buf.first().copied().flatten();
@@ -339,11 +362,11 @@ pub fn render_chunk_nbt(
                 palette: raw_pal,
                 data_bytes,
             } => {
-                resolve_section_palette(raw_pal, &palette, colors_buf).map_err(|message| {
-                    CatlasRenderError::ChunkParseError {
+                resolve_section_palette(raw_pal, &palette, colors_buf).map_err(|source| {
+                    RenderError::Chunk {
                         x: cx,
                         z: cz,
-                        message,
+                        source,
                     }
                 })?;
                 let colors = colors_buf.as_slice();
@@ -403,9 +426,10 @@ pub fn render_chunk_nbt(
 mod tests {
     use super::*;
     use crate::{
-        McaFile, REGION_SIZE, RenderScratch, render_mca_bytes, render_mca_bytes_parallel,
-        render_mca_chunk_from_file,
+        McaFile, REGION_SIZE, RenderScratch, render_mca_bytes, render_mca_chunk_from_file,
     };
+    #[cfg(feature = "parallel")]
+    use crate::render_mca_bytes_parallel;
     use fastnbt::{LongArray, nbt, to_bytes};
     use std::{fs, path::Path};
 
@@ -498,10 +522,13 @@ mod tests {
                 "expected non-empty pixels on {path:?}"
             );
 
-            let mut north_par = [[64i32; 16]; REGION_SIZE];
-            let map_par = render_mca_bytes_parallel(&bytes, &mut north_par).unwrap();
-            assert_eq!(map_par, map_seq, "parallel pixel mismatch on {path:?}");
-            assert_eq!(north_par, north_seq, "parallel north edge mismatch on {path:?}");
+            #[cfg(feature = "parallel")]
+            {
+                let mut north_par = [[64i32; 16]; REGION_SIZE];
+                let map_par = render_mca_bytes_parallel(&bytes, &mut north_par).unwrap();
+                assert_eq!(map_par, map_seq, "parallel pixel mismatch on {path:?}");
+                assert_eq!(north_par, north_seq, "parallel north edge mismatch on {path:?}");
+            }
 
             let mut mca_file = McaFile::open(path).unwrap();
             let mut scratch = RenderScratch::new();

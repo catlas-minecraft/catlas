@@ -1,21 +1,18 @@
-use std::io;
-
+use catlas_anvil::AnvilError;
 use thiserror::Error;
 
-pub type Result<T> = std::result::Result<T, CatlasRenderError>;
+pub type Result<T> = std::result::Result<T, RenderError>;
 
 #[derive(Error, Debug)]
-pub enum CatlasRenderError {
-    #[error("IO error: {0}")]
-    Io(#[from] io::Error),
+pub enum RenderError {
+    #[error(transparent)]
+    Anvil(#[from] AnvilError),
 
-    #[error("Invalid MCA data: {0}")]
-    InvalidMca(String),
-
-    #[error("Failed to parse region-local chunk ({x}, {z}): {message}")]
-    ChunkParseError {
+    #[error("Failed to parse region-local chunk ({x}, {z}): {source}")]
+    Chunk {
         x: usize,
         z: usize,
-        message: String,
+        #[source]
+        source: AnvilError,
     },
 }

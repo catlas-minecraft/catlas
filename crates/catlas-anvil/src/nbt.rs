@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use catlas_colors::{BaseColor, Palette};
+use crate::error::{AnvilError, Result};
 
 const TAG_END: u8 = 0;
 const TAG_BYTE: u8 = 1;
@@ -16,38 +16,46 @@ const TAG_COMPOUND: u8 = 10;
 const TAG_INT_ARRAY: u8 = 11;
 const TAG_LONG_ARRAY: u8 = 12;
 
+/// Zero-copy reference to a raw NBT block palette list inside a decompressed chunk buffer.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RawPaletteSlice<'a> {
+pub struct RawPaletteSlice<'a> {
     pub elem_tag: u8,
     pub len: usize,
     pub bytes: &'a [u8],
 }
 
+/// Zero-copy representation of a chunk section's block states.
 #[derive(Debug, Clone, Copy)]
-pub(crate) enum RawBlockStates<'a> {
+pub enum RawBlockStates<'a> {
     Single(RawPaletteSlice<'a>),
     Full {
         palette: RawPaletteSlice<'a>,
-        /// Raw big-endian i64 bytes (`len * 8` bytes).
+        /// Raw big-endian `i64` bytes (`len * 8` bytes).
         data_bytes: &'a [u8],
     },
 }
 
+/// Indexed section metadata pointing directly into the decompressed chunk NBT buffer.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RawSectionRef<'a> {
+pub struct RawSectionRef<'a> {
     pub y: i8,
     pub block_states: RawBlockStates<'a>,
 }
 
-pub(crate) enum ParsedChunk<'a> {
+/// Result of indexing a decompressed Minecraft chunk NBT payload.
+pub enum ParsedChunk<'a> {
+    /// Pre-1.16 chunk (`DataVersion < 2529`).
     Legacy,
+    /// 1.16+ chunk with zero-copy section references.
     Modern {
         data_version: u32,
         sections: Vec<RawSectionRef<'a>>,
     },
 }
 
-type ParseResult<T> = std::result::Result<T, String>;
+fn nbt_err(msg: impl Into<String>) -> AnvilError {
+    AnvilError::InvalidNbt(msg.into())
+}
 
 struct Cursor<'a> {
     buf: &'a [u8],
@@ -61,13 +69,13 @@ impl<'a> Cursor<'a> {
     }
 
     #[inline]
-    fn take(&mut self, n: usize) -> ParseResult<&'a [u8]> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         let end = self
             .pos
             .checked_add(n)
-            .ok_or_else(|| "NBT offset overflow".to_string())?;
+            .ok_or_else(|| nbt_err("NBT offset overflow"))?;
         if end > self.buf.len() {
-            return Err("unexpected EOF in NBT".into());
+            return Err(nbt_err("unexpected EOF in NBT"));
         }
         let slice = &self.buf[self.pos..end];
         self.pos = end;
@@ -75,41 +83,41 @@ impl<'a> Cursor<'a> {
     }
 
     #[inline]
-    fn read_u8(&mut self) -> ParseResult<u8> {
+    fn read_u8(&mut self) -> Result<u8> {
         Ok(self.take(1)?[0])
     }
 
     #[inline]
-    fn read_i8(&mut self) -> ParseResult<i8> {
+    fn read_i8(&mut self) -> Result<i8> {
         Ok(self.read_u8()? as i8)
     }
 
     #[inline]
-    fn read_u16(&mut self) -> ParseResult<u16> {
+    fn read_u16(&mut self) -> Result<u16> {
         let b = self.take(2)?;
         Ok(u16::from_be_bytes([b[0], b[1]]))
     }
 
     #[inline]
-    fn read_i32(&mut self) -> ParseResult<i32> {
+    fn read_i32(&mut self) -> Result<i32> {
         let b = self.take(4)?;
         Ok(i32::from_be_bytes([b[0], b[1], b[2], b[3]]))
     }
 
     #[inline]
-    fn read_str_bytes(&mut self) -> ParseResult<&'a [u8]> {
+    fn read_str_bytes(&mut self) -> Result<&'a [u8]> {
         let len = usize::from(self.read_u16()?);
         self.take(len)
     }
 
     #[inline]
-    fn skip_str(&mut self) -> ParseResult<()> {
+    fn skip_str(&mut self) -> Result<()> {
         let len = usize::from(self.read_u16()?);
         let _ = self.take(len)?;
         Ok(())
     }
 
-    fn skip_tag(&mut self, tag: u8) -> ParseResult<()> {
+    fn skip_tag(&mut self, tag: u8) -> Result<()> {
         match tag {
             TAG_END => Ok(()),
             TAG_BYTE => {
@@ -150,15 +158,15 @@ impl<'a> Cursor<'a> {
                         Ok(())
                     }
                     TAG_SHORT => {
-                        self.take(count.checked_mul(2).ok_or("list overflow")?)?;
+                        self.take(count.checked_mul(2).ok_or_else(|| nbt_err("list overflow"))?)?;
                         Ok(())
                     }
                     TAG_INT | TAG_FLOAT => {
-                        self.take(count.checked_mul(4).ok_or("list overflow")?)?;
+                        self.take(count.checked_mul(4).ok_or_else(|| nbt_err("list overflow"))?)?;
                         Ok(())
                     }
                     TAG_LONG | TAG_DOUBLE => {
-                        self.take(count.checked_mul(8).ok_or("list overflow")?)?;
+                        self.take(count.checked_mul(8).ok_or_else(|| nbt_err("list overflow"))?)?;
                         Ok(())
                     }
                     _ => {
@@ -169,20 +177,20 @@ impl<'a> Cursor<'a> {
                     }
                 }
             }
-            TAG_COMPOUND => {
-                loop {
-                    let child = self.read_u8()?;
-                    if child == TAG_END {
-                        return Ok(());
-                    }
-                    self.skip_str()?;
-                    self.skip_tag(child)?;
+            TAG_COMPOUND => loop {
+                let child = self.read_u8()?;
+                if child == TAG_END {
+                    return Ok(());
                 }
-            }
+                self.skip_str()?;
+                self.skip_tag(child)?;
+            },
             TAG_INT_ARRAY => {
                 let len = self.read_i32()?;
                 if len > 0 {
-                    let bytes = (len as usize).checked_mul(4).ok_or("int array overflow")?;
+                    let bytes = (len as usize)
+                        .checked_mul(4)
+                        .ok_or_else(|| nbt_err("int array overflow"))?;
                     self.take(bytes)?;
                 }
                 Ok(())
@@ -190,16 +198,18 @@ impl<'a> Cursor<'a> {
             TAG_LONG_ARRAY => {
                 let len = self.read_i32()?;
                 if len > 0 {
-                    let bytes = (len as usize).checked_mul(8).ok_or("long array overflow")?;
+                    let bytes = (len as usize)
+                        .checked_mul(8)
+                        .ok_or_else(|| nbt_err("long array overflow"))?;
                     self.take(bytes)?;
                 }
                 Ok(())
             }
-            other => Err(format!("unknown NBT tag id {other}")),
+            other => Err(nbt_err(format!("unknown NBT tag id {other}"))),
         }
     }
 
-    fn read_list_raw(&mut self) -> ParseResult<RawPaletteSlice<'a>> {
+    fn read_list_raw(&mut self) -> Result<RawPaletteSlice<'a>> {
         let elem_tag = self.read_u8()?;
         let raw_len = self.read_i32()?;
         let len = if raw_len > 0 { raw_len as usize } else { 0 };
@@ -211,13 +221,13 @@ impl<'a> Cursor<'a> {
                     self.take(len)?;
                 }
                 TAG_SHORT => {
-                    self.take(len.checked_mul(2).ok_or("list overflow")?)?;
+                    self.take(len.checked_mul(2).ok_or_else(|| nbt_err("list overflow"))?)?;
                 }
                 TAG_INT | TAG_FLOAT => {
-                    self.take(len.checked_mul(4).ok_or("list overflow")?)?;
+                    self.take(len.checked_mul(4).ok_or_else(|| nbt_err("list overflow"))?)?;
                 }
                 TAG_LONG | TAG_DOUBLE => {
-                    self.take(len.checked_mul(8).ok_or("list overflow")?)?;
+                    self.take(len.checked_mul(8).ok_or_else(|| nbt_err("list overflow"))?)?;
                 }
                 _ => {
                     for _ in 0..len {
@@ -233,25 +243,24 @@ impl<'a> Cursor<'a> {
         })
     }
 
-    fn read_long_array_bytes(&mut self) -> ParseResult<&'a [u8]> {
+    fn read_long_array_bytes(&mut self) -> Result<&'a [u8]> {
         let len = self.read_i32()?;
         if len < 0 {
-            return Err("negative LongArray length".into());
+            return Err(nbt_err("negative LongArray length"));
         }
         let byte_len = (len as usize)
             .checked_mul(8)
-            .ok_or_else(|| "LongArray length overflow".to_string())?;
+            .ok_or_else(|| nbt_err("LongArray length overflow"))?;
         self.take(byte_len)
     }
 }
 
 /// Decodes NBT Modified UTF-8 string bytes. Zero-copy fast path for valid UTF-8 (all ASCII IDs).
 #[inline]
-fn decode_nbt_str(bytes: &[u8]) -> ParseResult<Cow<'_, str>> {
+fn decode_nbt_str(bytes: &[u8]) -> Result<Cow<'_, str>> {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return Ok(Cow::Borrowed(s));
     }
-    // Fallback for Java Modified UTF-8 (e.g. 0xC0 0x80 NUL or CESU-8 surrogates).
     let mut out = String::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -262,7 +271,7 @@ fn decode_nbt_str(bytes: &[u8]) -> ParseResult<Cow<'_, str>> {
         } else if b0 & 0xE0 == 0xC0 && i + 1 < bytes.len() {
             let b1 = bytes[i + 1];
             let cp = ((u32::from(b0 & 0x1F)) << 6) | u32::from(b1 & 0x3F);
-            out.push(char::from_u32(cp).ok_or("invalid mutf8 2-byte char")?);
+            out.push(char::from_u32(cp).ok_or_else(|| nbt_err("invalid mutf8 2-byte char"))?);
             i += 2;
         } else if b0 & 0xF0 == 0xE0 && i + 2 < bytes.len() {
             let b1 = bytes[i + 1];
@@ -270,7 +279,9 @@ fn decode_nbt_str(bytes: &[u8]) -> ParseResult<Cow<'_, str>> {
             let cp = ((u32::from(b0 & 0x0F)) << 12)
                 | ((u32::from(b1 & 0x3F)) << 6)
                 | u32::from(b2 & 0x3F);
-            if (0xD800..=0xDBFF).contains(&cp) && i + 5 < bytes.len() && bytes[i + 3] & 0xF0 == 0xE0
+            if (0xD800..=0xDBFF).contains(&cp)
+                && i + 5 < bytes.len()
+                && bytes[i + 3] & 0xF0 == 0xE0
             {
                 let b4 = bytes[i + 4];
                 let b5 = bytes[i + 5];
@@ -279,27 +290,29 @@ fn decode_nbt_str(bytes: &[u8]) -> ParseResult<Cow<'_, str>> {
                     | u32::from(b5 & 0x3F);
                 if (0xDC00..=0xDFFF).contains(&low) {
                     let full = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
-                    out.push(char::from_u32(full).ok_or("invalid mutf8 surrogate")?);
+                    out.push(
+                        char::from_u32(full).ok_or_else(|| nbt_err("invalid mutf8 surrogate"))?,
+                    );
                     i += 6;
                     continue;
                 }
             }
-            out.push(char::from_u32(cp).ok_or("invalid mutf8 3-byte char")?);
+            out.push(char::from_u32(cp).ok_or_else(|| nbt_err("invalid mutf8 3-byte char"))?);
             i += 3;
         } else {
-            return Err("invalid Modified UTF-8 sequence".into());
+            return Err(nbt_err("invalid Modified UTF-8 sequence"));
         }
     }
     Ok(Cow::Owned(out))
 }
 
-/// Pass 1 + Pass 2: Extract `DataVersion` and index section byte slices without
-/// decoding any block palettes or copying `LongArray` data.
-pub(crate) fn parse_chunk_sections<'a>(nbt: &'a [u8]) -> ParseResult<ParsedChunk<'a>> {
+/// Extracts `DataVersion` and indexes section byte slices without decoding any block palettes
+/// or copying `LongArray` data.
+pub fn parse_chunk_sections<'a>(nbt: &'a [u8]) -> Result<ParsedChunk<'a>> {
     let mut cur = Cursor::new(nbt);
     let root_tag = cur.read_u8()?;
     if root_tag != TAG_COMPOUND {
-        return Err(format!("expected root compound tag, got {root_tag}"));
+        return Err(nbt_err(format!("expected root compound tag, got {root_tag}")));
     }
     cur.skip_str()?;
 
@@ -317,7 +330,7 @@ pub(crate) fn parse_chunk_sections<'a>(nbt: &'a [u8]) -> ParseResult<ParsedChunk
             (b"DataVersion", TAG_INT) => {
                 let v = cur.read_i32()?;
                 if v < 0 {
-                    return Err(format!("negative DataVersion {v}"));
+                    return Err(nbt_err(format!("negative DataVersion {v}")));
                 }
                 data_version = Some(v as u32);
             }
@@ -333,15 +346,15 @@ pub(crate) fn parse_chunk_sections<'a>(nbt: &'a [u8]) -> ParseResult<ParsedChunk
         }
     }
 
-    let data_version = data_version.ok_or_else(|| "missing field DataVersion".to_string())?;
+    let data_version = data_version.ok_or_else(|| nbt_err("missing field DataVersion"))?;
     if data_version < 2529 {
         return Ok(ParsedChunk::Legacy);
     }
 
     let sections_list = if data_version >= 2844 {
-        modern_sections.ok_or_else(|| "missing field sections".to_string())?
+        modern_sections.ok_or_else(|| nbt_err("missing field sections"))?
     } else {
-        let level_bytes = legacy_level_slice.ok_or_else(|| "missing field Level".to_string())?;
+        let level_bytes = legacy_level_slice.ok_or_else(|| nbt_err("missing field Level"))?;
         find_legacy_sections(level_bytes)?
     };
 
@@ -352,10 +365,10 @@ pub(crate) fn parse_chunk_sections<'a>(nbt: &'a [u8]) -> ParseResult<ParsedChunk
         });
     }
     if sections_list.elem_tag != TAG_COMPOUND {
-        return Err(format!(
+        return Err(nbt_err(format!(
             "expected compound elements in sections list, got tag {}",
             sections_list.elem_tag
-        ));
+        )));
     }
 
     let mut sections = Vec::with_capacity(sections_list.len);
@@ -372,7 +385,7 @@ pub(crate) fn parse_chunk_sections<'a>(nbt: &'a [u8]) -> ParseResult<ParsedChunk
     })
 }
 
-fn find_legacy_sections<'a>(level_bytes: &'a [u8]) -> ParseResult<RawPaletteSlice<'a>> {
+fn find_legacy_sections<'a>(level_bytes: &'a [u8]) -> Result<RawPaletteSlice<'a>> {
     let mut cur = Cursor::new(level_bytes);
     let mut sections = None;
     loop {
@@ -387,13 +400,13 @@ fn find_legacy_sections<'a>(level_bytes: &'a [u8]) -> ParseResult<RawPaletteSlic
             cur.skip_tag(tag)?;
         }
     }
-    sections.ok_or_else(|| "missing field Sections".to_string())
+    sections.ok_or_else(|| nbt_err("missing field Sections"))
 }
 
 fn parse_section_ref<'a>(
     cur: &mut Cursor<'a>,
     data_version: u32,
-) -> ParseResult<Option<RawSectionRef<'a>>> {
+) -> Result<Option<RawSectionRef<'a>>> {
     let mut y: Option<i8> = None;
     let mut modern_block_states: Option<RawBlockStates<'a>> = None;
     let mut legacy_palette: Option<RawPaletteSlice<'a>> = None;
@@ -422,7 +435,7 @@ fn parse_section_ref<'a>(
         }
     }
 
-    let y = y.ok_or_else(|| "missing field Y in section".to_string())?;
+    let y = y.ok_or_else(|| nbt_err("missing field Y in section"))?;
     let block_states = if data_version >= 2836 {
         match modern_block_states {
             Some(bs) => bs,
@@ -431,7 +444,7 @@ fn parse_section_ref<'a>(
     } else {
         match (legacy_data, legacy_palette) {
             (Some(data_bytes), Some(palette)) => match palette.len {
-                0 => return Err("empty block state palette".into()),
+                0 => return Err(nbt_err("empty block state palette")),
                 1 => RawBlockStates::Single(palette),
                 _ => RawBlockStates::Full {
                     palette,
@@ -445,7 +458,7 @@ fn parse_section_ref<'a>(
     Ok(Some(RawSectionRef { y, block_states }))
 }
 
-fn parse_modern_block_states<'a>(cur: &mut Cursor<'a>) -> ParseResult<RawBlockStates<'a>> {
+fn parse_modern_block_states<'a>(cur: &mut Cursor<'a>) -> Result<RawBlockStates<'a>> {
     let mut palette: Option<RawPaletteSlice<'a>> = None;
     let mut data_bytes: Option<&'a [u8]> = None;
 
@@ -466,41 +479,40 @@ fn parse_modern_block_states<'a>(cur: &mut Cursor<'a>) -> ParseResult<RawBlockSt
         }
     }
 
-    let palette = palette.ok_or_else(|| "missing field palette in block_states".to_string())?;
+    let palette = palette.ok_or_else(|| nbt_err("missing field palette in block_states"))?;
     match palette.len {
-        0 => Err("empty block state palette".into()),
+        0 => Err(nbt_err("empty block state palette")),
         1 => Ok(RawBlockStates::Single(palette)),
         _ => Ok(RawBlockStates::Full {
             palette,
-            data_bytes: data_bytes.ok_or_else(|| "missing field data in block_states".to_string())?,
+            data_bytes: data_bytes
+                .ok_or_else(|| nbt_err("missing field data in block_states"))?,
         }),
     }
 }
 
-/// Pass 3 (on-demand): Resolve a section's block palette directly into `out_colors`
-/// without allocating any `String` or `HashMap` in the common UTF-8 case.
-pub(crate) fn resolve_section_palette(
-    raw: RawPaletteSlice<'_>,
-    palette: &Palette,
-    out_colors: &mut Vec<Option<BaseColor>>,
-) -> ParseResult<()> {
-    out_colors.clear();
-    out_colors.reserve(raw.len);
+/// Visits every entry in a section's raw palette slice without allocating `String` or `HashMap`
+/// in the common UTF-8 case. Supports 1.16–26.3+ formats (bare strings, wrapped `{"": id}`,
+/// `{"id": ..., "properties": ...}`, and legacy `{"Name": ..., "Properties": ...}`).
+pub fn visit_palette_entries<'a, F>(raw: RawPaletteSlice<'a>, mut on_entry: F) -> Result<()>
+where
+    F: FnMut(&str, &[(Cow<'a, str>, Cow<'a, str>)]),
+{
     let mut cur = Cursor::new(raw.bytes);
 
     match raw.elem_tag {
         TAG_STRING => {
             for _ in 0..raw.len {
                 let name = decode_nbt_str(cur.read_str_bytes()?)?;
-                out_colors.push(palette.resolve_pairs(&name, &[]));
+                on_entry(&name, &[]);
             }
             Ok(())
         }
         TAG_COMPOUND => {
-            let mut props_buf: Vec<(Cow<'_, str>, Cow<'_, str>)> = Vec::with_capacity(8);
+            let mut props_buf: Vec<(Cow<'a, str>, Cow<'a, str>)> = Vec::with_capacity(8);
             for _ in 0..raw.len {
                 props_buf.clear();
-                let mut block_name: Option<Cow<'_, str>> = None;
+                let mut block_name: Option<Cow<'a, str>> = None;
                 loop {
                     let tag = cur.read_u8()?;
                     if tag == TAG_END {
@@ -510,7 +522,7 @@ pub(crate) fn resolve_section_palette(
                     match (field, tag) {
                         (b"Name" | b"id" | b"", TAG_STRING) => {
                             if block_name.is_some() {
-                                return Err("duplicate block id in palette entry".into());
+                                return Err(nbt_err("duplicate block id in palette entry"));
                             }
                             block_name = Some(decode_nbt_str(cur.read_str_bytes()?)?);
                         }
@@ -531,20 +543,11 @@ pub(crate) fn resolve_section_palette(
                     }
                 }
                 let name = block_name
-                    .ok_or_else(|| "missing block id in palette compound entry".to_string())?;
-                let color = if props_buf.is_empty() {
-                    palette.resolve_pairs(&name, &[])
-                } else {
-                    palette.resolve_borrowed(&name, |key| {
-                        props_buf
-                            .iter()
-                            .find_map(|(k, v)| (k.as_ref() == key).then_some(v.as_ref()))
-                    })
-                };
-                out_colors.push(color);
+                    .ok_or_else(|| nbt_err("missing block id in palette compound entry"))?;
+                on_entry(&name, &props_buf);
             }
             Ok(())
         }
-        other => Err(format!("unsupported palette list element tag {other}")),
+        other => Err(nbt_err(format!("unsupported palette list element tag {other}"))),
     }
 }

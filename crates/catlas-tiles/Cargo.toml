@@ -1,0 +1,33 @@
+[package]
+name = "catlas-tiles"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = ["pipeline"]
+pipeline = [
+    "dep:catlas-renderer",
+    "catlas-renderer/parallel",
+    "image/gif",
+    "dep:gif",
+    "dep:png",
+    "dep:rayon",
+    "dep:regex",
+    "dep:rustc-hash",
+]
+
+[dependencies]
+catlas-colors.workspace = true
+image = { workspace = true, features = ["png"] }
+
+catlas-renderer = { workspace = true, optional = true }
+gif = { workspace = true, optional = true }
+png = { workspace = true, optional = true }
+rayon = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
+rustc-hash = { workspace = true, optional = true }
+
+[dev-dependencies]
+fastnbt.workspace = true
+flate2.workspace = true
+num-traits.workspace = true
