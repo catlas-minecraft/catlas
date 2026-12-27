@@ -134,10 +134,11 @@ impl<'a> Iterator for FullBlockStateYDirectionIter<'a> {
         let y = self.y.checked_sub(1)?;
         self.y = y;
 
-        let paletted_block =
-            &self.sect.inner.palette[self.sect.get_block_by_xyz(self.x, y, self.z) as usize];
+        let palette_index = self.sect.get_block_by_xyz(self.x, y, self.z) as usize;
+        let paletted_block = &self.sect.inner.palette[palette_index];
 
         Some(SectYItem::Full {
+            palette_index,
             y_in_section: y,
             paletted_block,
         })

@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 
-use catlas_colors::{BaseColor, BaseColorType, BlockColor, MapColor, MapColorLevel};
+use catlas_colors::{BaseColor, MapColor, MapColorLevel};
 use catlas_reader::YPosItem;
 
 use crate::{RenderedPreTile, WaterDepsLevel};
@@ -18,46 +18,13 @@ pub fn render_tile<'a>(north_y: i32, rendered_pre_tile: Option<RenderedPreTile<'
     }
 }
 
-fn render_normal_tile(block_color: &BlockColor, y_pos_item: &YPosItem, north_y: i32) -> MapColor {
-    let YPosItem {
-        y_pos,
-        paletted_block,
-        ..
-    } = &y_pos_item;
-    let y = y_pos.real_y();
-
-    // Compact 26.3 palette entries omit the default state.
-    let property = |key: &str| {
-        paletted_block
-            .properties
-            .as_ref()?
-            .get(key)
-            .map(String::as_str)
+fn render_normal_tile(block_color: &BaseColor, y_pos_item: &YPosItem, north_y: i32) -> MapColor {
+    let level = match y_pos_item.y_pos.real_y().cmp(&north_y) {
+        Ordering::Equal => MapColorLevel::Normal,
+        Ordering::Greater => MapColorLevel::Light,
+        Ordering::Less => MapColorLevel::Dark,
     };
-    let base_color = match block_color.kind {
-        BaseColorType::Normal(base_color) => Some(base_color),
-        BaseColorType::Bed(base_color) => match property("part") {
-            Some("head") => Some(BaseColor::Wool),
-            Some("foot") | None => Some(base_color),
-            _ => None,
-        },
-        BaseColorType::Axis(vertical, other) => match property("axis") {
-            Some("y") | None => Some(vertical),
-            Some("x" | "z") => Some(other),
-            _ => None,
-        },
-    };
-
-    let map_color = match base_color {
-        Some(base_color) => match y.cmp(&north_y) {
-            Ordering::Equal => MapColor::new(base_color, MapColorLevel::Normal),
-            Ordering::Greater => MapColor::new(base_color, MapColorLevel::Light),
-            Ordering::Less => MapColor::new(base_color, MapColorLevel::Dark),
-        },
-        None => MapColor::error(),
-    };
-
-    map_color
+    MapColor::new(*block_color, level)
 }
 
 fn render_water_tile(deps: &WaterDepsLevel, x: u8, z: u8) -> MapColor {

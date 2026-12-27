@@ -36,6 +36,7 @@ pub enum SectYItem<'a> {
         paletted_block: &'a PalettedBlock,
     },
     Full {
+        palette_index: usize,
         y_in_section: u8,
         paletted_block: &'a PalettedBlock,
     },
@@ -45,14 +46,17 @@ impl<'a> SectYItem<'a> {
     pub fn to_y_pos_item(self, section_y: i8) -> YPosItem<'a> {
         match self {
             SectYItem::Single { paletted_block } => YPosItem {
+                palette_index: 0,
                 y_pos: YPos::new(section_y, 15),
                 paletted_block,
                 kind: YPosItemKind::Single,
             },
             SectYItem::Full {
+                palette_index,
                 y_in_section,
                 paletted_block,
             } => YPosItem {
+                palette_index,
                 y_pos: YPos::new(section_y, y_in_section),
                 paletted_block,
                 kind: YPosItemKind::Full,

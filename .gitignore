@@ -12,3 +12,7 @@
 /paper/.kotlin/
 /paper/build/
 /paper/natives/
+
+/tools/palette/.gradle/
+/tools/palette/.kotlin/
+/tools/palette/build/

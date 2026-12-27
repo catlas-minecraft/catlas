@@ -21,6 +21,7 @@ impl YPos {
 
 #[derive(Debug)]
 pub struct YPosItem<'a> {
+    pub palette_index: usize,
     pub y_pos: YPos,
     pub paletted_block: &'a PalettedBlock,
     pub kind: YPosItemKind,

@@ -1,12 +1,11 @@
-use catlas_colors::{BlockAttributes, BlockColor, BASE_COLOR_MAP};
-use catlas_models::PalettedBlock;
+use catlas_colors::BaseColor;
 use catlas_reader::{SectionReader, YPos, YPosItem, YPosItemKind};
 
 #[derive(Debug)]
 pub enum RenderedPreTile<'a> {
     Normal {
         y_pos_item: YPosItem<'a>,
-        block_color: BlockColor,
+        block_color: BaseColor,
     },
     Water {
         y_pos: YPos,
@@ -56,46 +55,33 @@ pub trait PreTileRenderer<'a> {
 
 impl<'a, I> PreTileRenderer<'a> for I
 where
-    I: Iterator<Item = &'a SectionReader> + Sized + DoubleEndedIterator,
+    I: Iterator<Item = (&'a SectionReader, &'a [Option<BaseColor>])> + Sized + DoubleEndedIterator,
 {
     fn render_pre_tile(self, x: u8, z: u8) -> Option<RenderedPreTile<'a>> {
         let mut iter = self
             .rev()
-            .filter_map(|el| el.y_direction_iter(x, z))
+            .filter_map(|(el, colors)| {
+                Some(
+                    el.y_direction_iter(x, z)?
+                        .map(move |item| (colors[item.palette_index], item)),
+                )
+            })
             .flatten();
 
         let (block_color, y_pos_item) = loop {
-            let y_pos_item = iter.next()?;
-
-            let paletted_block = y_pos_item.paletted_block;
-            let block_color = BASE_COLOR_MAP.get(&paletted_block.name);
-
-            let Some(block_color) = block_color else {
-                // println!("[WARN] Failed get block({})", paletted_block);
-                continue;
-            };
-
-            if block_color.kind.is_none() {
-                continue;
+            let (color, item) = iter.next()?;
+            if let Some(color) = color {
+                if !matches!(color, BaseColor::None) {
+                    break (color, item);
+                }
             }
-
-            break (*block_color, y_pos_item);
         };
 
-        if is_render_as_water(&block_color, y_pos_item.paletted_block) {
+        if matches!(block_color, BaseColor::Water) {
             let mut deps = 1;
 
             for _ in 0..=8 {
-                let Some(y_pos_item) = iter.next() else {
-                    break;
-                };
-                let paletted_block = y_pos_item.paletted_block;
-
-                let Some(block_color) = BASE_COLOR_MAP.get(&paletted_block.name) else {
-                    break;
-                };
-
-                if is_render_as_water(&block_color, paletted_block) {
+                if let Some((Some(BaseColor::Water), y_pos_item)) = iter.next() {
                     match y_pos_item.kind {
                         YPosItemKind::Single => {
                             deps += 10;
@@ -122,57 +108,5 @@ where
                 block_color,
             })
         }
-    }
-}
-
-pub fn is_render_as_water(block_color: &BlockColor, paletted_block: &PalettedBlock) -> bool {
-    if block_color.kind.is_water() {
-        return true;
-    }
-
-    let attrs = BlockAttributes::from_bits_retain(block_color.attr);
-
-    if !attrs.contains(BlockAttributes::WATERLOGGED) {
-        return false;
-    }
-
-    let Some(ref properties) = paletted_block.properties else {
-        return false;
-    };
-
-    let Some(waterlogged) = properties.get("waterlogged") else {
-        return false;
-    };
-
-    if waterlogged != "true" {
-        return false;
-    }
-
-    if attrs.contains(BlockAttributes::TYPE) {
-        let Some(r#type) = properties.get("type") else {
-            return false;
-        };
-
-        return r#type == "bottom";
-    } else if attrs.contains(BlockAttributes::HALF) {
-        let Some(half) = properties.get("half") else {
-            return false;
-        };
-
-        if half == "bottom" {
-            return true;
-        }
-
-        if attrs.contains(BlockAttributes::OPEN) {
-            let Some(open) = properties.get("open") else {
-                return false;
-            };
-
-            return open == "true";
-        }
-
-        return true;
-    } else {
-        return true;
     }
 }

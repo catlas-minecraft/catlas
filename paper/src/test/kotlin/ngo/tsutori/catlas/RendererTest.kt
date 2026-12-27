@@ -80,6 +80,22 @@ class RendererTest {
         return path
     }
 
+    @Test fun renamedGrassAcrossChunkVersions() = Native(dir).use { native ->
+        fun grass(version: Int, name: String) = chunk(version) {
+            tag(9, "palette"); writeByte(10); writeInt(1)
+            tag(8, "Name"); writeUTF("minecraft:$name"); writeByte(0)
+        }
+        val file = fixture(0 to grass(3578, "grass"), 1 to grass(3698, "short_grass"))
+        val full = native.region(file, ByteArray(1024))
+        val patch = native.patch(file, byteArrayOf(), listOf(Patch(0, zero), Patch(1, zero)))
+        assertContentEquals(full.png, patch.png)
+        val image = ImageIO.read(full.png.inputStream())
+        assertEquals(0xff007c00.toInt(), image.getRGB(0, 0))
+        assertEquals(image.getRGB(0, 0), image.getRGB(16, 0))
+        assertContentEquals(edge, patch.edge(0))
+        assertContentEquals(edge, patch.edge(1))
+    }
+
     @Test fun paper26PalettesMatchFullAndPatch() = Native(dir).use { native ->
         val compact = chunk(5023) {
             tag(9, "palette"); writeByte(8); writeInt(1); writeUTF("minecraft:oak_log")

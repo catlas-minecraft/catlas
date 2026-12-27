@@ -1,6 +1,6 @@
 use std::io::{Read, Seek, Write};
 
-use catlas_colors::{MapColor, BASE_COLOR_MAP};
+use catlas_colors::{BaseColor, MapColor, Palette};
 use catlas_models::{Chunk, Section};
 use catlas_reader::{BlockStatesReader, ChunkReader};
 use fastanvil::Region;
@@ -26,22 +26,20 @@ impl Render for ChunkReader {
     fn render(&mut self, north_y_coords: &mut Self::NorthYCoords) -> Self::Map {
         const NONE: MapColor = MapColor::none();
         let mut map: Self::Map = [NONE; Section::SIZE as usize * Section::SIZE as usize];
-        let filterd_sections: Vec<_> = self
+        let palette = Palette::for_data_version(self.data_version);
+        let sections: Vec<_> = self
             .sections
             .iter()
-            .filter(|section| {
-                let Some(BlockStatesReader::Single(block_state_reader)) =
-                    &section.block_states_reader
-                else {
-                    return true;
+            .filter_map(|section| {
+                let blocks = match section.block_states_reader.as_ref()? {
+                    BlockStatesReader::Single(single) => std::slice::from_ref(single.get_block()),
+                    BlockStatesReader::Full(full) => full.inner.palette.as_slice(),
                 };
-
-                let Some(block_color) = BASE_COLOR_MAP.get(&block_state_reader.get_block().name)
-                else {
-                    return true;
-                };
-
-                !block_color.kind.is_none()
+                let colors: Vec<_> = blocks.iter().map(|b| palette.resolve(b)).collect();
+                if matches!(colors.as_slice(), [Some(BaseColor::None)]) {
+                    return None;
+                }
+                Some((section, colors))
             })
             .collect();
 
@@ -49,9 +47,9 @@ impl Render for ChunkReader {
             for x in 0..Section::SIZE {
                 let north_y = north_y_coords[x as usize];
 
-                let pre_rendered = filterd_sections
+                let pre_rendered = sections
                     .iter()
-                    .map(|section| *section)
+                    .map(|(section, colors)| (*section, colors.as_slice()))
                     .render_pre_tile(x, z);
 
                 north_y_coords[x as usize] = match &pre_rendered {
