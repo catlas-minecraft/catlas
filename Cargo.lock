@@ -134,6 +134,8 @@ version = "0.1.0"
 dependencies = [
  "catlas-colors",
  "catlas-renderer",
+ "fastnbt",
+ "flate2",
  "gif",
  "image",
  "num-traits",
@@ -149,6 +151,8 @@ version = "0.1.0"
 dependencies = [
  "catlas-core",
  "catlas-renderer",
+ "fastnbt",
+ "flate2",
  "image",
 ]
 

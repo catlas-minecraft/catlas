@@ -10,3 +10,7 @@ crate-type = ["cdylib"]
 catlas-core.workspace = true
 catlas-renderer.workspace = true
 image.workspace = true
+
+[dev-dependencies]
+fastnbt.workspace = true
+flate2.workspace = true

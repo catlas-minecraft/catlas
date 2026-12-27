@@ -409,22 +409,83 @@ mod tests {
     use fastnbt::{LongArray, nbt, to_bytes};
     use std::{fs, path::Path};
 
+    fn build_synthetic_mca(chunks: &[(usize, usize, u8, Vec<u8>)]) -> Vec<u8> {
+        use flate2::{Compression, write::ZlibEncoder};
+        use std::io::Write;
+
+        let mut buf = vec![0u8; 8192];
+        let mut next_sector = 2usize;
+        for &(x, z, scheme, ref nbt) in chunks {
+            let payload = match scheme {
+                2 => {
+                    let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+                    enc.write_all(nbt).unwrap();
+                    enc.finish().unwrap()
+                }
+                3 => nbt.clone(),
+                _ => panic!("unsupported test scheme"),
+            };
+            let length = (payload.len() + 1) as u32;
+            let total_bytes = 5 + payload.len();
+            let sectors = total_bytes.div_ceil(4096);
+            let slot = z * 32 + x;
+            let entry = ((next_sector as u32) << 8) | (sectors as u32);
+            buf[slot * 4..slot * 4 + 4].copy_from_slice(&entry.to_be_bytes());
+            buf.extend_from_slice(&length.to_be_bytes());
+            buf.push(scheme);
+            buf.extend_from_slice(&payload);
+            let pad = sectors * 4096 - total_bytes;
+            buf.resize(buf.len() + pad, 0);
+            next_sector += sectors;
+        }
+        buf
+    }
+
     #[test]
-    fn real_regions_match_across_sequential_parallel_and_mca_file() {
-        let candidates = [
+    fn mca_region_matches_across_sequential_parallel_and_mca_file() {
+        let make_chunk = |block: &str, y_sec: i8| {
+            to_bytes(&nbt!({
+                "DataVersion": 5023i32,
+                "sections": [
+                    {
+                        "Y": y_sec,
+                        "block_states": {
+                            "palette": [block]
+                        }
+                    }
+                ]
+            }))
+            .unwrap()
+        };
+
+        // Always test a self-contained synthetic .mca (works on CI without gitignored assets/).
+        let synth_bytes = build_synthetic_mca(&[
+            (0, 0, 2, make_chunk("minecraft:grass_block", 4)),
+            (0, 1, 2, make_chunk("minecraft:stone", 5)),
+            (0, 2, 3, make_chunk("minecraft:sand", 3)),
+            (15, 10, 2, make_chunk("minecraft:water", 4)),
+            (31, 31, 2, make_chunk("minecraft:oak_planks", 6)),
+        ]);
+        let synth_path =
+            std::env::temp_dir().join(format!("catlas-synth-region-{}.mca", std::process::id()));
+        fs::write(&synth_path, &synth_bytes).unwrap();
+
+        let mut paths = vec![synth_path.clone()];
+        for rel in [
             "../../assets/region/r.0.0.mca",
             "../../assets/region/r.-1.-1.mca",
             "../../assets/summerfestival/r.0.0.mca",
             "../../assets/summerfestival/r.-1.0.mca",
             "../../assets/artworld/r.1.1.mca",
-        ];
-        let mut tested = 0usize;
-        for rel in candidates {
+        ] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
-            if !path.exists() {
-                continue;
+            if path.exists() {
+                paths.push(path);
             }
-            let bytes = fs::read(&path).unwrap();
+        }
+
+        for path in &paths {
+            let bytes = fs::read(path).unwrap();
 
             let mut north_seq = [[64i32; 16]; REGION_SIZE];
             let mut edges_seq = vec![[0i32; 16]; 1024];
@@ -434,15 +495,15 @@ mod tests {
             .unwrap();
             assert!(
                 map_seq.iter().any(|c| c.base != BaseColor::None),
-                "expected non-empty pixels on {rel}"
+                "expected non-empty pixels on {path:?}"
             );
 
             let mut north_par = [[64i32; 16]; REGION_SIZE];
             let map_par = render_mca_bytes_parallel(&bytes, &mut north_par).unwrap();
-            assert_eq!(map_par, map_seq, "parallel pixel mismatch on {rel}");
-            assert_eq!(north_par, north_seq, "parallel north edge mismatch on {rel}");
+            assert_eq!(map_par, map_seq, "parallel pixel mismatch on {path:?}");
+            assert_eq!(north_par, north_seq, "parallel north edge mismatch on {path:?}");
 
-            let mut mca_file = McaFile::open(&path).unwrap();
+            let mut mca_file = McaFile::open(path).unwrap();
             let mut scratch = RenderScratch::new();
             let mut col_north = [64i32; 16];
             for z in 0..4 {
@@ -455,10 +516,9 @@ mod tests {
                     assert_eq!(&chunk[cz * 16..cz * 16 + 16], seq_row);
                 }
             }
-
-            tested += 1;
         }
-        assert!(tested > 0, "expected at least one fixture .mca file");
+
+        let _ = fs::remove_file(&synth_path);
     }
 
     #[test]

@@ -269,68 +269,124 @@ fn render_world_parallel_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::{Compression, write::ZlibEncoder};
+    use std::io::Write;
+
+    fn write_synthetic_region(path: &Path, block: &str, y_sec: i8) {
+        let nbt = fastnbt::to_bytes(&fastnbt::nbt!({
+            "DataVersion": 5023i32,
+            "sections": [{
+                "Y": y_sec,
+                "block_states": { "palette": [block] }
+            }]
+        }))
+        .unwrap();
+        let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(&nbt).unwrap();
+        let payload = enc.finish().unwrap();
+
+        let mut buf = vec![0u8; 8192];
+        let mut next_sector = 2usize;
+        for z in [0usize, 1, 31] {
+            for x in [0usize, 15, 31] {
+                let len = (payload.len() + 1) as u32;
+                let total = 5 + payload.len();
+                let sectors = total.div_ceil(4096);
+                let slot = z * 32 + x;
+                let entry = ((next_sector as u32) << 8) | (sectors as u32);
+                buf[slot * 4..slot * 4 + 4].copy_from_slice(&entry.to_be_bytes());
+                buf.extend_from_slice(&len.to_be_bytes());
+                buf.push(2);
+                buf.extend_from_slice(&payload);
+                buf.resize(buf.len() + sectors * 4096 - total, 0);
+                next_sector += sectors;
+            }
+        }
+        fs::write(path, buf).unwrap();
+    }
 
     #[test]
     fn parallel_png_pyramid_matches_sequential_world_renderer() {
-        let world = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/region");
-        if !world.exists() {
-            return;
-        }
         let base = std::env::temp_dir().join(format!("catlas-world-eq-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
-        let seq_dir = base.join("seq");
-        let par_dir = base.join("par");
+        let synth_world = base.join("world");
+        fs::create_dir_all(&synth_world).unwrap();
+        write_synthetic_region(&synth_world.join("r.0.0.mca"), "minecraft:grass_block", 4);
+        write_synthetic_region(&synth_world.join("r.0.1.mca"), "minecraft:stone", 5);
+        write_synthetic_region(&synth_world.join("r.1.0.mca"), "minecraft:sand", 3);
+        write_synthetic_region(&synth_world.join("r.-1.-1.mca"), "minecraft:oak_planks", 6);
 
-        // Sequential reference path
-        let mut seq_tiles = HashSet::new();
-        for res in WorldRenderer::new(&world).unwrap() {
-            let mut img = RgbaImage::new(slippy::SIZE, slippy::SIZE);
-            for (dst, c) in img.as_mut().chunks_exact_mut(4).zip(res.map.iter()) {
-                dst.copy_from_slice(&c.rgba());
-            }
-            if slippy::save(&seq_dir, ImageFormat::Png, slippy::MAX_ZOOM, (res.x, res.z), &img)
-                .unwrap()
-            {
-                seq_tiles.insert((res.x, res.z));
-            }
+        let mut worlds = vec![("synth", synth_world)];
+        let assets_world = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/region");
+        if assets_world.exists() {
+            worlds.push(("assets", assets_world));
         }
-        slippy::generate_parents(&seq_dir, ImageFormat::Png, seq_tiles, 12).unwrap();
 
-        // Parallel streaming path
-        render_world_parallel(&world, &par_dir, ImageFormat::Png, 12, Some(4)).unwrap();
+        for (label, world) in worlds {
+            let seq_dir = base.join(format!("seq-{label}"));
+            let par_dir = base.join(format!("par-{label}"));
 
-        // Compare every generated PNG file pixel-for-pixel across all zoom levels.
-        let mut checked = 0usize;
-        for zoom in 12..=17u8 {
-            let seq_z = seq_dir.join(zoom.to_string());
-            let par_z = par_dir.join(zoom.to_string());
-            assert_eq!(seq_z.exists(), par_z.exists(), "zoom {zoom} existence mismatch");
-            if !seq_z.exists() {
-                continue;
-            }
-            for x_entry in fs::read_dir(&seq_z).unwrap() {
-                let x_entry = x_entry.unwrap();
-                let x_name = x_entry.file_name();
-                for y_entry in fs::read_dir(x_entry.path()).unwrap() {
-                    let y_entry = y_entry.unwrap();
-                    let y_name = y_entry.file_name();
-                    let p_seq = y_entry.path();
-                    let p_par = par_z.join(&x_name).join(&y_name);
-                    assert!(p_par.exists(), "missing parallel tile {:?}", p_par);
-                    let img_seq = image::open(&p_seq).unwrap().into_rgba8();
-                    let img_par = image::open(&p_par).unwrap().into_rgba8();
-                    assert_eq!(
-                        img_seq.as_raw(),
-                        img_par.as_raw(),
-                        "pixel mismatch at zoom {zoom} {:?}/{:?}",
-                        x_name,
-                        y_name
-                    );
-                    checked += 1;
+            // Sequential reference path
+            let mut seq_tiles = HashSet::new();
+            for res in WorldRenderer::new(&world).unwrap() {
+                let mut img = RgbaImage::new(slippy::SIZE, slippy::SIZE);
+                for (dst, c) in img.as_mut().chunks_exact_mut(4).zip(res.map.iter()) {
+                    dst.copy_from_slice(&c.rgba());
+                }
+                if slippy::save(
+                    &seq_dir,
+                    ImageFormat::Png,
+                    slippy::MAX_ZOOM,
+                    (res.x, res.z),
+                    &img,
+                )
+                .unwrap()
+                {
+                    seq_tiles.insert((res.x, res.z));
                 }
             }
+            slippy::generate_parents(&seq_dir, ImageFormat::Png, seq_tiles, 12).unwrap();
+
+            // Parallel streaming path
+            render_world_parallel(&world, &par_dir, ImageFormat::Png, 12, Some(4)).unwrap();
+
+            // Compare every generated PNG file pixel-for-pixel across all zoom levels.
+            let mut checked = 0usize;
+            for zoom in 12..=17u8 {
+                let seq_z = seq_dir.join(zoom.to_string());
+                let par_z = par_dir.join(zoom.to_string());
+                assert_eq!(
+                    seq_z.exists(),
+                    par_z.exists(),
+                    "[{label}] zoom {zoom} existence mismatch"
+                );
+                if !seq_z.exists() {
+                    continue;
+                }
+                for x_entry in fs::read_dir(&seq_z).unwrap() {
+                    let x_entry = x_entry.unwrap();
+                    let x_name = x_entry.file_name();
+                    for y_entry in fs::read_dir(x_entry.path()).unwrap() {
+                        let y_entry = y_entry.unwrap();
+                        let y_name = y_entry.file_name();
+                        let p_seq = y_entry.path();
+                        let p_par = par_z.join(&x_name).join(&y_name);
+                        assert!(p_par.exists(), "[{label}] missing parallel tile {:?}", p_par);
+                        let img_seq = image::open(&p_seq).unwrap().into_rgba8();
+                        let img_par = image::open(&p_par).unwrap().into_rgba8();
+                        assert_eq!(
+                            img_seq.as_raw(),
+                            img_par.as_raw(),
+                            "[{label}] pixel mismatch at zoom {zoom} {:?}/{:?}",
+                            x_name,
+                            y_name
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+            assert!(checked >= 10, "[{label}] expected tiles across zoom 12..=17");
         }
-        assert!(checked > 16, "expected tiles across zoom 12..=17");
         let _ = fs::remove_dir_all(&base);
     }
 }

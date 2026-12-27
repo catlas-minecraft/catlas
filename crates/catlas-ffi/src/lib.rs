@@ -291,12 +291,43 @@ mod tests {
     }
 
     #[test]
-    fn ffi_ops_roundtrip_on_real_region() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/region/r.0.0.mca");
-        if !path.exists() {
-            return;
+    fn ffi_ops_roundtrip_on_region() {
+        use flate2::{Compression, write::ZlibEncoder};
+        use std::io::Write;
+
+        let path = std::env::temp_dir().join(format!("catlas-ffi-test-{}.mca", std::process::id()));
+        let make_chunk = |block: &str, y_sec: i8| {
+            let nbt = fastnbt::to_bytes(&fastnbt::nbt!({
+                "DataVersion": 5023i32,
+                "sections": [{
+                    "Y": y_sec,
+                    "block_states": { "palette": [block] }
+                }]
+            }))
+            .unwrap();
+            let mut enc = ZlibEncoder::new(Vec::new(), Compression::fast());
+            enc.write_all(&nbt).unwrap();
+            enc.finish().unwrap()
+        };
+        let mut mca = vec![0u8; HEADER];
+        let mut next_sector = 2usize;
+        for (slot, payload) in [
+            (0usize, make_chunk("minecraft:grass_block", 4)),
+            (32usize, make_chunk("minecraft:stone", 5)),
+        ] {
+            let len = (payload.len() + 1) as u32;
+            let total = 5 + payload.len();
+            let sectors = total.div_ceil(SECTOR);
+            let entry = ((next_sector as u32) << 8) | (sectors as u32);
+            mca[slot * 4..slot * 4 + 4].copy_from_slice(&entry.to_be_bytes());
+            mca.extend_from_slice(&len.to_be_bytes());
+            mca.push(2);
+            mca.extend_from_slice(&payload);
+            mca.resize(mca.len() + sectors * SECTOR - total, 0);
+            next_sector += sectors;
         }
+        fs::write(&path, &mca).unwrap();
+
         let path_bytes = path.to_str().unwrap().as_bytes();
         let write_blob = |buf: &mut Vec<u8>, data: &[u8]| {
             buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
@@ -357,5 +388,7 @@ mod tests {
             .unwrap()
             .into_rgba8();
         assert_eq!(img3.dimensions(), (SIZE, SIZE));
+
+        let _ = fs::remove_file(&path);
     }
 }
