@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: '17'
       - run: cargo test --workspace --locked
       - run: ./gradlew test
         working-directory: paper
@@ -37,11 +37,15 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
           java-version: '25'
       - uses: actions/download-artifact@v4
         with:
           path: paper/natives
-      - run: ./gradlew -Pprebuilt build
+      - run: ./gradlew -Porg.gradle.java.installations.fromEnv=JAVA_HOME_17_X64 -Pprebuilt -PmodernPaper build
         working-directory: paper
       - uses: actions/upload-artifact@v4
         with:

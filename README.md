@@ -81,12 +81,12 @@ CLI と Paper は、保存済みチャンクの `DataVersion` ごとに地図色
 
 ## Paperプラグイン
 
-Paper 26.3、Java 25、macOS arm64 / Linux x86_64（glibc）向けです。Kotlinが保存済みのリージョンファイルの走査、SQLite、S3同期を担当します。RustはFFM経由でMCAヘッダーの比較、チャンク描画、PNG生成を行います。CLIのインストールは不要です。
+Paper 1.20.1（Java 17）と Paper 26.3（Java 25）で同じ JAR を使えます。対応環境は macOS arm64 / Linux x86_64（glibc）です。Kotlinが保存済みのリージョンファイルの走査、SQLite、S3同期を担当します。KotlinからJNA経由でRustを呼び出し、MCAヘッダーの比較、チャンク描画、PNG生成を行います。CLIのインストールは不要です。
 
 ### 導入
 
 1. サーバーを停止し、GitHub Actionsの `catlas-paper` 成果物から `catlas-paper-*-all.jar` を取り出してPaperの `plugins/` に配置します。旧ビルドの `catlas-paper-0.1.0.jar` にはKotlinランタイムが含まれないため、古いJARは取り除き、CatlasのJARは1つだけにしてください。`plugins/Catlas/` の設定やデータはそのまま使えます。
-2. Javaの起動オプションに `--enable-native-access=ALL-UNNAMED` を追加します。この指定はクラスパス上の全コードに適用されます。
+2. Java 25 を使う場合は起動オプションに `--enable-native-access=ALL-UNNAMED` を追加します。この指定はクラスパス上の全コードに適用されます。
 3. [設定例](paper/src/main/resources/config.yml)を `plugins/Catlas/config.yml` に保存します。初回起動時に自動生成されたファイルも使えます。バケット名が空の間は描画を開始しません。
 4. `worlds` に読み込み済みのワールド名と専用の `prefix` を指定します。`storage.bucket` は作成済みのバケット名に変更してください。S3互換サービスの場合は `endpoint`、署名用の `region`、`path-style` も設定します。AWS S3では `endpoint` は空欄にできます。
 5. サーバープロセスにはAWS SDKの標準認証情報を設定します。環境変数なら `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY`、必要に応じて `AWS_SESSION_TOKEN` を使います。対象prefixへのGetObject、PutObject、DeleteObjectと、未作成キーの404判定に必要なListBucketを許可します。
@@ -98,7 +98,7 @@ Paper 26.3、Java 25、macOS arm64 / Linux x86_64（glibc）向けです。Kotli
 
 ### 運用
 
-CommandAPI は配布 JAR に同梱されているため、別途インストールする必要はありません。`render` と `update` では有効なワールド名を Tab キーで補完できます。
+コマンドの解析と補完には Paper 同梱の Brigadier を使います。`render` と `update` では有効なワールド名を Tab キーで補完できます。
 
 コマンドには `catlas.admin` 権限が必要です。既定ではOPに付与されます。
 
@@ -137,12 +137,14 @@ CommandAPI は配布 JAR に同梱されているため、別途インストー�
 
 ### ビルド
 
-JDK 25とRust stableを用意し、リポジトリのルートから実行します。
+JDK 17とRust stableを用意し、リポジトリのルートから実行します。
 
 ```sh
 cargo test --workspace --locked
 cd paper
 ./gradlew build
+# JDK 25 もインストール済みの場合は Paper 26.3 の API でもテスト可能
+./gradlew -PmodernPaper test
 ```
 
 通常のビルドは実行環境向けのライブラリを同梱します。出力は `paper/build/libs/catlas-paper-0.1.0-all.jar` です。両環境対応のJARは [CI](.github/workflows/paper.yml) で生成します。macOS arm64上でDockerを使って両環境向けにビルドする場合は、ルートから以下を実行します。

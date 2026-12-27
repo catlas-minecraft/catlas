@@ -10,13 +10,21 @@ version = "0.1.0"
 
 repositories {
     mavenCentral()
+    exclusiveContent {
+        forRepository { maven("https://libraries.minecraft.net/") }
+        filter { includeModule("com.mojang", "brigadier") }
+    }
     maven("https://repo.papermc.io/repository/maven-public/")
 }
 
-val paperApi = "io.papermc.paper:paper-api:26.3.build.277-stable"
+val paperApi = "io.papermc.paper:paper-api:1.20.1-R0.1-SNAPSHOT"
+val modernPaper = providers.gradleProperty("modernPaper").isPresent
 dependencies {
     compileOnly(paperApi)
-    implementation("dev.jorel:commandapi-paper-shade:12.1.0") { isTransitive = false }
+    // Paper supplies Brigadier at runtime.
+    compileOnly("com.mojang:brigadier:1.1.8")
+    testImplementation("com.mojang:brigadier:1.1.8")
+    implementation("net.java.dev.jna:jna:5.17.0")
     implementation("org.xerial:sqlite-jdbc:3.50.3.0")
     implementation("software.amazon.awssdk:s3:2.32.29") {
         exclude(group = "software.amazon.awssdk", module = "netty-nio-client")
@@ -24,11 +32,12 @@ dependencies {
     }
     implementation("software.amazon.awssdk:url-connection-client:2.32.29")
     testImplementation(kotlin("test"))
-    testImplementation(paperApi)
+    testCompileOnly(paperApi)
+    testRuntimeOnly(if (modernPaper) "io.papermc.paper:paper-api:26.3.build.277-stable" else paperApi)
     testRuntimeOnly("org.junit.platform:junit-platform-launcher:1.13.4")
 }
 
-kotlin { jvmToolchain(25) }
+kotlin { jvmToolchain(17) }
 
 val prebuilt = providers.gradleProperty("prebuilt").isPresent
 val nativeBuild = tasks.register<Exec>("nativeBuild") {
@@ -57,7 +66,6 @@ tasks.processResources {
     }
 }
 tasks.shadowJar {
-    relocate("dev.jorel.commandapi", "ngo.tsutori.catlas.libs.commandapi")
     mergeServiceFiles()
     exclude("META-INF/*.SF", "META-INF/*.RSA", "META-INF/*.DSA")
 }
@@ -76,13 +84,21 @@ val verifyPluginJar = tasks.register("verifyPluginJar") {
         val url = pluginJar.get().asFile.toURI().toURL()
         URLClassLoader(arrayOf(url), ClassLoader.getPlatformClassLoader()).use { loader ->
             loader.loadClass("kotlin.jvm.internal.Intrinsics")
-            loader.loadClass("ngo.tsutori.catlas.libs.commandapi.CommandAPI")
+            loader.loadClass("com.sun.jna.NativeLibrary")
             loader.loadClass("org.sqlite.JDBC")
             loader.loadClass("software.amazon.awssdk.services.s3.S3Client")
         }
     }
 }
 tasks.check { dependsOn(verifyPluginJar) }
+if (modernPaper) {
+    configurations.testRuntimeClasspath {
+        attributes.attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 25)
+    }
+    tasks.test {
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+    }
+}
 tasks.test {
     useJUnitPlatform()
     systemProperty("aws.accessKeyId", "local-test")

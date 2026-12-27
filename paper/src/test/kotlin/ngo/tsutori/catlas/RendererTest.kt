@@ -175,10 +175,11 @@ class RendererTest {
         val south = north.south
         assertEquals(1023, north.index)
         assertEquals("16/-1/-1.png", north.region.parent.key)
-        fixture(north.index to chunk(), tile = north.region)
+        fixture(north.index to chunk(3465), tile = north.region) // Paper 1.20.1
         fixture(south.index to chunk(), tile = south.region)
         Native(dir).use { native ->
-            Executors.newSingleThreadExecutor().use { pool ->
+            val pool = Executors.newSingleThreadExecutor()
+            try {
                 State(db).use { state ->
                     val renderer = renderer(state, native, minZoom = 16)
                     assertEquals(0, renderer.render())
@@ -207,6 +208,8 @@ class RendererTest {
                     val updated = ImageIO.read(storage.files.getValue("tiles/17/-1/0.png").inputStream())
                     assertNotEquals(updated.getRGB(511, 1), updated.getRGB(511, 0))
                 }
+            } finally {
+                pool.shutdownNow()
             }
         }
     }

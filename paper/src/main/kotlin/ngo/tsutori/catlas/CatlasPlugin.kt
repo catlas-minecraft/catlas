@@ -1,11 +1,5 @@
 package ngo.tsutori.catlas
 
-import dev.jorel.commandapi.CommandAPI
-import dev.jorel.commandapi.CommandAPICommand
-import dev.jorel.commandapi.CommandAPIPaperConfig
-import dev.jorel.commandapi.arguments.ArgumentSuggestions
-import dev.jorel.commandapi.arguments.GreedyStringArgument
-import dev.jorel.commandapi.executors.CommandExecutor
 import org.bukkit.plugin.java.JavaPlugin
 import java.util.concurrent.*
 import java.util.concurrent.atomic.AtomicBoolean
@@ -14,13 +8,8 @@ import java.util.logging.Level
 class CatlasPlugin : JavaPlugin() {
     private var engine: Engine? = null
 
-    override fun onLoad() {
-        CommandAPI.onLoad(CommandAPIPaperConfig(this))
-        registerCommands()
-    }
-
     override fun onEnable() {
-        CommandAPI.onEnable()
+        requireNotNull(getCommand("catlas")).setExecutor(CatlasCommands({ engine }, ::reloadCatlas))
         saveDefaultConfig()
         start()
     }
@@ -33,7 +22,7 @@ class CatlasPlugin : JavaPlugin() {
                     val w = requireNotNull(server.getWorld(name)) { "World not loaded: $name" }
                     val prefix = config.getString("worlds.$name.prefix")!!.trim('/')
                     require(prefix.isNotBlank()) { "Empty prefix for $name" }
-                    Target(w.uid.toString(), w.worldPath.resolve("region"), prefix)
+                    Target(w.uid.toString(), w.worldFolder.toPath().resolve("region"), prefix)
                 }
             require(worlds.isNotEmpty() && worlds.values.map { it.prefix }.distinct().size == worlds.size) {
                 "Configure enabled worlds with unique prefixes"
@@ -46,55 +35,9 @@ class CatlasPlugin : JavaPlugin() {
     }
 
     override fun onDisable() {
-        try {
-            engine?.close()
-            engine = null
-        } finally {
-            CommandAPI.onDisable()
-        }
+        engine?.close()
+        engine = null
     }
-
-    private fun registerCommands() {
-        CommandAPICommand("catlas")
-            .withShortDescription("Render and synchronize Catlas map tiles")
-            .withPermission("catlas.admin")
-            .withSubcommand(renderCommand("render", full = true))
-            .withSubcommand(renderCommand("update", full = false))
-            .withSubcommand(CommandAPICommand("status").executes(CommandExecutor { sender, _ ->
-                sender.sendMessage(withEngine { it.status })
-            }))
-            .withSubcommand(CommandAPICommand("cancel").executes(CommandExecutor { sender, _ ->
-                sender.sendMessage(withEngine {
-                    it.cancel()
-                    "Cancellation requested."
-                })
-            }))
-            .withSubcommand(CommandAPICommand("reload").executes(CommandExecutor { sender, _ ->
-                sender.sendMessage(reloadCatlas())
-            }))
-            .register(this)
-    }
-
-    private fun renderCommand(operation: String, full: Boolean): CommandAPICommand {
-        val world = GreedyStringArgument("world").replaceSuggestions(
-            ArgumentSuggestions.stringCollection { engine?.worlds?.keys.orEmpty() }
-        )
-        return CommandAPICommand(operation)
-            .withArguments(world)
-            .executes(CommandExecutor { sender, args ->
-                val name = args.getByArgument(world)
-                sender.sendMessage(withEngine { current ->
-                    when {
-                        name !in current.worlds -> "World not enabled: $name"
-                        current.submit(name, full) -> "Catlas $operation queued for $name."
-                        else -> "Catlas is busy. Use /catlas status."
-                    }
-                })
-            })
-    }
-
-    private fun withEngine(action: (Engine) -> String): String =
-        engine?.let(action) ?: "Catlas inactive. Check config.yml and run /catlas reload."
 
     private fun reloadCatlas(): String {
         val current = engine
@@ -107,7 +50,11 @@ class CatlasPlugin : JavaPlugin() {
     }
 }
 
-private class Engine(private val plugin: CatlasPlugin, val worlds: Map<String, Target>) : AutoCloseable {
+private class Engine(private val plugin: CatlasPlugin, val worlds: Map<String, Target>) : AutoCloseable, RenderControl {
+    override val worldNames get() = worlds.keys
+    override fun queue(world: String, full: Boolean) = submit(world, full)
+
+
     private val config = plugin.config
     private val root = plugin.dataFolder.toPath()
     private val format = TileFormat.parse(config.getString("render.format", "gif")!!)
@@ -131,7 +78,7 @@ private class Engine(private val plugin: CatlasPlugin, val worlds: Map<String, T
     private val running = AtomicBoolean()
     @Volatile private var stopping = false
     @Volatile private var cancelled = false
-    @Volatile var status = "Starting"
+    @Volatile override var status = "Starting"
     val busy get() = running.get()
 
     private val state = State(root.resolve("catlas.db"))
@@ -170,7 +117,7 @@ private class Engine(private val plugin: CatlasPlugin, val worlds: Map<String, T
         }, interval, interval, TimeUnit.SECONDS)
     }
 
-    fun submit(name: String?, full: Boolean, uploadsOnly: Boolean = false): Boolean {
+    private fun submit(name: String?, full: Boolean, uploadsOnly: Boolean = false): Boolean {
         if (stopping || !running.compareAndSet(false, true)) return false
         cancelled = false
         coordinator.execute {
@@ -214,7 +161,7 @@ private class Engine(private val plugin: CatlasPlugin, val worlds: Map<String, T
         return true
     }
 
-    fun cancel() {
+    override fun cancel() {
         cancelled = true
     }
 

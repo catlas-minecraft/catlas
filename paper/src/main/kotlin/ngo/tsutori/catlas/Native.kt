@@ -1,8 +1,8 @@
 package ngo.tsutori.catlas
 
 import java.io.ByteArrayOutputStream
-import java.lang.foreign.*
-import java.lang.foreign.ValueLayout.*
+import com.sun.jna.Memory
+import com.sun.jna.NativeLibrary
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
@@ -44,9 +44,10 @@ internal class Frame(bytes: ByteArray, count: Int) {
 }
 
 internal class Native(dir: Path) : AutoCloseable {
-    private val arena = Arena.ofShared()
-    private val linker = Linker.nativeLinker()
-    private val lib = try {
+    private val lib: NativeLibrary
+    private val render: com.sun.jna.Function
+
+    init {
         val platform = when (System.getProperty("os.name") to System.getProperty("os.arch")) {
             "Mac OS X" to "aarch64" -> "macos-arm64"
             "Linux" to "amd64", "Linux" to "x86_64" -> "linux-x86_64"
@@ -58,27 +59,24 @@ internal class Native(dir: Path) : AutoCloseable {
         checkNotNull(javaClass.getResourceAsStream("/natives/$platform/$name")) {
             "Native library missing for $platform"
         }.use { Files.copy(it, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING) }
-        SymbolLookup.libraryLookup(path, arena).also {
-            val version = linker.downcallHandle(it.findOrThrow("catlas_abi_version"), FunctionDescriptor.of(JAVA_INT))
-            check(version.invokeExact() as Int == 2) { "Incompatible Catlas ABI" }
+        lib = NativeLibrary.getInstance(path.toString())
+        try {
+            check(lib.getFunction("catlas_abi_version").invokeInt(emptyArray()) == 2) { "Incompatible Catlas ABI" }
+            render = lib.getFunction("catlas_render")
+        } catch (e: Throwable) {
+            lib.close()
+            throw e
         }
-    } catch (e: Throwable) {
-        arena.close()
-        throw e
     }
-    private val render = linker.downcallHandle(lib.findOrThrow("catlas_render"),
-        FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, JAVA_INT, ADDRESS, JAVA_INT))
 
-    private fun call(op: Int, wire: Wire, capacity: Long = 2L * 1024 * 1024): ByteArray = Arena.ofConfined().use { buffers ->
-        val input = buffers.allocate(wire.size().toLong())
-        input.copyFrom(MemorySegment.ofArray(wire.toByteArray()))
-        val output = buffers.allocate(capacity)
-        val n = render.invokeExact(op, input, wire.size(), output, output.byteSize().toInt()) as Int
-        check(n in 0..output.byteSize().toInt()) {
-            val detail = if (n == -3) output.getString(0) else ""
+    private fun call(op: Int, wire: Wire, capacity: Int = 2 * 1024 * 1024): ByteArray = Memory(capacity.toLong()).use { output ->
+        val input = wire.toByteArray()
+        val n = render.invokeInt(arrayOf(op, input, input.size, output, capacity))
+        check(n in 0..capacity) {
+            val detail = if (n == -3) output.getString(0, "UTF-8") else ""
             detail.ifEmpty { "Catlas native operation $op failed ($n)" }
         }
-        output.asSlice(0, n.toLong()).toArray(JAVA_BYTE)
+        output.getByteArray(0, n)
     }
 
     fun region(path: Path, north: ByteArray): Frame {
@@ -93,7 +91,7 @@ internal class Native(dir: Path) : AutoCloseable {
         val bytes = call(4, Wire().apply {
             blob(path.toAbsolutePath().toString().toByteArray())
             blob(previous ?: byteArrayOf())
-        }, 8192L + 1024 * 2)
+        }, 8192 + 1024 * 2)
         val indices = ByteBuffer.wrap(bytes, 8192, bytes.size - 8192).order(ByteOrder.LITTLE_ENDIAN)
         return HeaderDiff(bytes.copyOf(8192), List(indices.remaining() / 2) { indices.short.toInt() })
     }
@@ -110,5 +108,5 @@ internal class Native(dir: Path) : AutoCloseable {
     }), chunks.size)
 
     fun parent(children: List<ByteArray>) = call(3, Wire().apply { children.forEach { blob(it) } })
-    override fun close() = arena.close()
+    override fun close() = lib.close()
 }
