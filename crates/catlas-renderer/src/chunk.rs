@@ -120,10 +120,7 @@ impl ChunkScanState {
                                 self.states[idx] = ColState::Water { top_y, depth: 1 };
                                 self.water_active += 1;
                             }
-                            ColState::Water {
-                                top_y: wy,
-                                depth,
-                            } => {
+                            ColState::Water { top_y: wy, depth } => {
                                 self.states[idx] = ColState::DoneWater {
                                     top_y: wy,
                                     depth: depth.saturating_add(10),
@@ -148,14 +145,8 @@ impl ChunkScanState {
                             ColState::Searching => {
                                 self.states[idx] = ColState::DoneNormal { y: top_y, base };
                             }
-                            ColState::Water {
-                                top_y: wy,
-                                depth,
-                            } => {
-                                self.states[idx] = ColState::DoneWater {
-                                    top_y: wy,
-                                    depth,
-                                };
+                            ColState::Water { top_y: wy, depth } => {
+                                self.states[idx] = ColState::DoneWater { top_y: wy, depth };
                                 self.water_active -= 1;
                             }
                             _ => {}
@@ -378,6 +369,8 @@ pub fn render_chunk_nbt(
                     scan.finish_all_water();
                     continue;
                 }
+
+                scan_full_section_bits::<17>(&mut scan, section.y, data_bytes, colors);
                 let bits = (usize::BITS - (colors.len() - 1).leading_zeros()).max(4);
                 match bits {
                     4 => scan_full_section_bits4(&mut scan, section.y, data_bytes, colors),
@@ -425,11 +418,11 @@ pub fn render_chunk_nbt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "parallel")]
+    use crate::render_mca_bytes_parallel;
     use crate::{
         McaFile, REGION_SIZE, RenderScratch, render_mca_bytes, render_mca_chunk_from_file,
     };
-    #[cfg(feature = "parallel")]
-    use crate::render_mca_bytes_parallel;
     use fastnbt::{LongArray, nbt, to_bytes};
     use std::{fs, path::Path};
 
@@ -527,7 +520,10 @@ mod tests {
                 let mut north_par = [[64i32; 16]; REGION_SIZE];
                 let map_par = render_mca_bytes_parallel(&bytes, &mut north_par).unwrap();
                 assert_eq!(map_par, map_seq, "parallel pixel mismatch on {path:?}");
-                assert_eq!(north_par, north_seq, "parallel north edge mismatch on {path:?}");
+                assert_eq!(
+                    north_par, north_seq,
+                    "parallel north edge mismatch on {path:?}"
+                );
             }
 
             let mut mca_file = McaFile::open(path).unwrap();
@@ -611,9 +607,15 @@ mod tests {
         let mut north = [50i32; 16];
         let map = render_chunk_nbt(&modern_nbt, 0, 0, &mut north, &mut colors_buf).unwrap();
         // (x=0, z=0): Podzol at y=63 > north=50 => Light
-        assert_eq!(map[0], MapColor::new(BaseColor::Podzol, MapColorLevel::Light));
+        assert_eq!(
+            map[0],
+            MapColor::new(BaseColor::Podzol, MapColorLevel::Light)
+        );
         // (x=1, z=0): air at Y=3 -> single water at Y=2 (y=47), followed by all-transparent Full Y=1 => depth 1 => Light
-        assert_eq!(map[1], MapColor::new(BaseColor::Water, MapColorLevel::Light));
+        assert_eq!(
+            map[1],
+            MapColor::new(BaseColor::Water, MapColorLevel::Light)
+        );
         // (x=2, z=0): waterlogged slab at Y=3 (y=63) over single water at Y=2 => depth 11 => Dark
         assert_eq!(map[2], MapColor::new(BaseColor::Water, MapColorLevel::Dark));
         // South edge at z=15 fell through air at Y=3 to single water at Y=2 (y=47)
@@ -635,7 +637,10 @@ mod tests {
         .unwrap();
         let mut north_116 = [79i32; 16];
         let map_116 = render_chunk_nbt(&legacy_116, 0, 0, &mut north_116, &mut colors_buf).unwrap();
-        assert_eq!(map_116[0], MapColor::new(BaseColor::Grass, MapColorLevel::Normal));
+        assert_eq!(
+            map_116[0],
+            MapColor::new(BaseColor::Grass, MapColorLevel::Normal)
+        );
         assert_eq!(north_116, [79i32; 16]);
 
         // 3. Pre-1.16 chunk (DataVersion < 2529) returns transparent + Y_BOTTOM
