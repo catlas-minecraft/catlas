@@ -4,7 +4,6 @@ pub mod map_color;
 mod generated;
 
 pub use base_color::*;
-use catlas_models::PalettedBlock;
 pub use map_color::*;
 use num_traits::FromPrimitive;
 
@@ -25,10 +24,16 @@ impl Palette {
         }
     }
 
-    /// Resolve once per section palette entry. Unknown IDs are distinct from transparent blocks.
-    pub fn resolve(&self, block: &PalettedBlock) -> Option<BaseColor> {
+    /// Zero-allocation color resolution from a borrowed block ID and property lookup closure.
+    /// Unknown IDs are distinct from transparent blocks.
+    #[inline]
+    pub fn resolve_borrowed<'a>(
+        &self,
+        name: &str,
+        mut get_prop: impl FnMut(&str) -> Option<&'a str>,
+    ) -> Option<BaseColor> {
         let i = generated::BLOCKS
-            .binary_search_by_key(&block.name.as_str(), |row| row.0)
+            .binary_search_by_key(&name, |row| row.0)
             .ok()?;
         let (_, start, len) = generated::BLOCKS[i];
         let changes = &generated::CHANGES[start as usize..start as usize + len as usize];
@@ -40,14 +45,18 @@ impl Palette {
         // 0..=61 are color IDs, 255 marks a removed block, higher values reference switches.
         while rule >= 256 {
             let Switch(key, default, cases) = generated::SWITCHES[usize::from(rule - 256)];
-            let value = block
-                .properties
-                .as_ref()
-                .and_then(|p| p.get(key))
-                .map_or(default, String::as_str);
+            let value = get_prop(key).unwrap_or(default);
             rule = cases.iter().find(|case| case.0 == value)?.1;
         }
         BaseColor::from_u16(rule)
+    }
+
+    /// Zero-allocation color resolution from a borrowed block ID and a small slice of `(key, value)` pairs.
+    #[inline]
+    pub fn resolve_pairs(&self, name: &str, props: &[(&str, &str)]) -> Option<BaseColor> {
+        self.resolve_borrowed(name, |key| {
+            props.iter().find_map(|&(k, v)| (k == key).then_some(v))
+        })
     }
 }
 
@@ -56,15 +65,7 @@ mod tests {
     use super::*;
 
     fn resolve(version: u32, name: &str, props: &[(&str, &str)]) -> Option<BaseColor> {
-        Palette::for_data_version(version).resolve(&PalettedBlock {
-            name: format!("minecraft:{name}"),
-            properties: (!props.is_empty()).then(|| {
-                props
-                    .iter()
-                    .map(|&(k, v)| (k.to_owned(), v.to_owned()))
-                    .collect()
-            }),
-        })
+        Palette::for_data_version(version).resolve_pairs(&format!("minecraft:{name}"), props)
     }
 
     #[test]

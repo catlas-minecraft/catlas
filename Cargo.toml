@@ -11,12 +11,14 @@ exclude = []
 resolver = "2"
 
 [workspace.dependencies]
-fastanvil = { version = "0.30.0", features = ["render"]}
 fastnbt = "2.4.4"
-serde = { version = "1.0", features = ["derive"] }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+rayon = "1.11"
+gif = "0.13"
+png = "0.17"
 serde_json = "1.0.108"
 thiserror = "1.0.50"
-image = "0.25.1"
+image = { version = "0.25.1", default-features = false, features = ["gif", "png"] }
 rustc-hash = "2.1.0"
 num-traits = "0.2"
 num-derive = "0.4.2"
@@ -25,8 +27,6 @@ regex = "1.11.1"
 
 ## catlas
 catlas-colors = { path = "crates/catlas-colors" }
-catlas-models = { path = "crates/catlas-models" }
-catlas-reader = { path = "crates/catlas-reader" }
 catlas-renderer = { path = "crates/catlas-renderer" }
 catlas-core = { path = "crates/catlas-core" }
 catlas-cli = { path = "crates/catlas-cli" }
@@ -34,3 +34,6 @@ catlas-cli = { path = "crates/catlas-cli" }
 [dependencies]
 catlas-cli.workspace = true
 clap.workspace = true
+
+[profile.release]
+lto = "thin"

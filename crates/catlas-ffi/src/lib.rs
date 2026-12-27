@@ -1,13 +1,17 @@
 //! Catlas wire format v2. Except for the raw Anvil header, integers are little endian. Blobs carry a u32
 //! byte count. Empty PNG means a fully transparent tile. See Native.kt.
 use catlas_core::slippy::{SIZE, add_child};
-use catlas_renderer::{render_region, render_region_chunk};
-use fastanvil::Region;
-use image::{ImageFormat, Rgba, RgbaImage};
+use catlas_renderer::{
+    McaFile, RenderScratch, render_mca_bytes, render_mca_chunk_from_file,
+};
+use image::{
+    ImageFormat, Rgba, RgbaImage,
+    codecs::png::{CompressionType, FilterType, PngEncoder},
+};
 use std::{
     error::Error,
-    fs::File,
-    io::{Cursor, Read, Seek, SeekFrom},
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom},
     slice, str,
 };
 
@@ -38,11 +42,11 @@ impl<'a> Input<'a> {
         if png.is_empty() {
             return Ok(RgbaImage::new(SIZE, SIZE));
         }
-        let reader = image::ImageReader::with_format(Cursor::new(png), ImageFormat::Png);
-        if reader.into_dimensions()? != (SIZE, SIZE) {
+        let img = image::load_from_memory_with_format(png, ImageFormat::Png)?.into_rgba8();
+        if img.dimensions() != (SIZE, SIZE) {
             return Err("invalid tile dimensions".into());
         }
-        Ok(image::load_from_memory_with_format(png, ImageFormat::Png)?.into_rgba8())
+        Ok(img)
     }
 }
 
@@ -134,21 +138,22 @@ fn execute(op: i32, bytes: &[u8]) -> Result<Vec<u8>> {
             for n in &mut north {
                 *n = input.heights()?;
             }
-            let mut region = Region::from_stream(File::open(path)?)?;
+            let bytes = fs::read(path)?;
             result.resize(1024 * 32, 0);
-            let pixels = render_region(&mut region, &mut north, |x, z, edge| {
+            let pixels = render_mca_bytes(&bytes, &mut north, |x, z, edge| {
                 let pos = (z * 32 + x) * 32;
                 for (dst, b) in result[pos..pos + 32].iter_mut().zip(edge_bytes(edge)) {
                     *dst = b;
                 }
             })?;
-            for (dst, pixel) in tile.pixels_mut().zip(pixels) {
-                *dst = Rgba(pixel.rgba());
+            for (dst, pixel) in tile.as_mut().chunks_exact_mut(4).zip(pixels) {
+                dst.copy_from_slice(&pixel.rgba());
             }
         }
         2 => {
             let path = str::from_utf8(input.blob()?)?;
-            let mut region = Region::from_stream(File::open(path)?)?;
+            let mut mca = McaFile::open(path)?;
+            let mut scratch = RenderScratch::new();
             tile = input.tile()?;
             let count = input.word()?;
             if !(1..=1024).contains(&count) {
@@ -171,7 +176,7 @@ fn execute(op: i32, bytes: &[u8]) -> Result<Vec<u8>> {
                         north = edge;
                     }
                 }
-                let pixels = render_region_chunk(&mut region, x, z, &mut north)?;
+                let pixels = render_mca_chunk_from_file(&mut mca, x, z, &mut north, &mut scratch)?;
                 edges[x] = Some((z + 1, north));
                 result.extend(edge_bytes(&north));
                 for (i, pixel) in pixels.iter().enumerate() {
@@ -193,10 +198,13 @@ fn execute(op: i32, bytes: &[u8]) -> Result<Vec<u8>> {
     if !input.0.is_empty() {
         return Err("trailing bytes".into());
     }
-    if tile.pixels().any(|p| p[3] != 0) {
-        let mut png = Cursor::new(Vec::new());
-        tile.write_to(&mut png, ImageFormat::Png)?;
-        result.extend(png.into_inner());
+    if tile.as_raw().chunks_exact(4).any(|p| p[3] != 0) {
+        let encoder = PngEncoder::new_with_quality(
+            &mut result,
+            CompressionType::Fast,
+            FilterType::Sub,
+        );
+        tile.write_with_encoder(encoder)?;
     }
     Ok(result)
 }
@@ -246,6 +254,7 @@ pub unsafe extern "C" fn catlas_render(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
     #[test]
     fn unpadded_last_chunk_requires_complete_payload() {
         let mut bytes = vec![0; HEADER + SECTOR + 13];
@@ -279,5 +288,74 @@ mod tests {
             unsafe { catlas_render(1, std::ptr::null(), 0, std::ptr::null_mut(), 0) },
             -1
         );
+    }
+
+    #[test]
+    fn ffi_ops_roundtrip_on_real_region() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/region/r.0.0.mca");
+        if !path.exists() {
+            return;
+        }
+        let path_bytes = path.to_str().unwrap().as_bytes();
+        let write_blob = |buf: &mut Vec<u8>, data: &[u8]| {
+            buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            buf.extend_from_slice(data);
+        };
+
+        // op = 4: scan header
+        let mut req4 = Vec::new();
+        write_blob(&mut req4, path_bytes);
+        write_blob(&mut req4, &[]);
+        let res4 = execute(4, &req4).unwrap();
+        assert_eq!(res4.len(), HEADER);
+
+        // op = 1: full region render
+        let mut req1 = Vec::new();
+        write_blob(&mut req1, path_bytes);
+        req1.extend_from_slice(&[0u8; 1024]);
+        let res1 = execute(1, &req1).unwrap();
+        assert!(res1.len() > 1024 * 32);
+        let edges1 = &res1[..1024 * 32];
+        let png1 = &res1[1024 * 32..];
+        let img1 = image::load_from_memory_with_format(png1, ImageFormat::Png)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(img1.dimensions(), (SIZE, SIZE));
+
+        // op = 2: patch chunk (0, 0) and (0, 1) onto empty tile and verify exact edge & pixel match
+        let mut req2 = Vec::new();
+        write_blob(&mut req2, path_bytes);
+        write_blob(&mut req2, &[]);
+        req2.extend_from_slice(&2u16.to_le_bytes());
+        // chunk index 0 -> (0, 0)
+        req2.extend_from_slice(&0u16.to_le_bytes());
+        req2.extend_from_slice(&[0u8; 32]);
+        // chunk index 32 -> (0, 1) (Rust carries edge forward from (0, 0))
+        req2.extend_from_slice(&32u16.to_le_bytes());
+        req2.extend_from_slice(&[0u8; 32]);
+        let res2 = execute(2, &req2).unwrap();
+        assert_eq!(&res2[..32], &edges1[..32]);
+        assert_eq!(&res2[32..64], &edges1[32 * 32..33 * 32]);
+        let img2 = image::load_from_memory_with_format(&res2[64..], ImageFormat::Png)
+            .unwrap()
+            .into_rgba8();
+        for y in 0..32u32 {
+            for x in 0..16u32 {
+                assert_eq!(img2.get_pixel(x, y), img1.get_pixel(x, y));
+            }
+        }
+
+        // op = 3: parent tile from 4 children (1 populated + 3 empty)
+        let mut req3 = Vec::new();
+        write_blob(&mut req3, png1);
+        write_blob(&mut req3, &[]);
+        write_blob(&mut req3, &[]);
+        write_blob(&mut req3, &[]);
+        let res3 = execute(3, &req3).unwrap();
+        let img3 = image::load_from_memory_with_format(&res3, ImageFormat::Png)
+            .unwrap()
+            .into_rgba8();
+        assert_eq!(img3.dimensions(), (SIZE, SIZE));
     }
 }

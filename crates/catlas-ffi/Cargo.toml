@@ -9,5 +9,4 @@ crate-type = ["cdylib"]
 [dependencies]
 catlas-core.workspace = true
 catlas-renderer.workspace = true
-fastanvil.workspace = true
 image.workspace = true

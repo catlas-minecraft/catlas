@@ -6,4 +6,3 @@ edition = "2021"
 [dependencies]
 num-traits.workspace = true
 num-derive.workspace = true
-catlas-models.workspace = true

@@ -5,8 +5,13 @@ edition = "2024"
 
 [dependencies]
 catlas-renderer.workspace = true
-catlas-models.workspace = true
 catlas-colors.workspace = true
 regex.workspace = true
-fastanvil.workspace = true
 image.workspace = true
+rayon.workspace = true
+gif.workspace = true
+png.workspace = true
+rustc-hash.workspace = true
+
+[dev-dependencies]
+num-traits.workspace = true

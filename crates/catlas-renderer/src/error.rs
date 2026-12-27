@@ -1,17 +1,21 @@
+use std::io;
+
 use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, CatlasRenderError>;
 
 #[derive(Error, Debug)]
 pub enum CatlasRenderError {
-    #[error("Failed read chunk:")]
-    ReadChunkError(#[source] fastanvil::Error),
+    #[error("IO error: {0}")]
+    Io(#[from] io::Error),
 
-    #[error("Failed to deserialize region-local chunk ({x}, {z}): {source}")]
-    ChunkDerError {
+    #[error("Invalid MCA data: {0}")]
+    InvalidMca(String),
+
+    #[error("Failed to parse region-local chunk ({x}, {z}): {message}")]
+    ChunkParseError {
         x: usize,
         z: usize,
-        #[source]
-        source: fastnbt::error::Error,
+        message: String,
     },
 }
